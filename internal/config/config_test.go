@@ -1960,7 +1960,7 @@ func TestIsKnownKey_ProviderHeaders(t *testing.T) {
 	}
 }
 
-func TestValidateProviderCompatibility_HeadersOnlyForAnthropicProtocols(t *testing.T) {
+func TestValidateProviderCompatibility_HeadersOnlyForSupportedProviders(t *testing.T) {
 	headers := map[string]string{"x-test": "1"}
 	for name, cfg := range map[string]*ProviderConfig{
 		"anthropic": {Headers: headers},
@@ -1968,6 +1968,8 @@ func TestValidateProviderCompatibility_HeadersOnlyForAnthropicProtocols(t *testi
 		"gateway":   {Type: ProviderTypeAnthropic, Headers: headers},
 		"openai":    {Headers: headers},
 		"platform":  {Type: ProviderTypeOpenAI, Headers: headers},
+		"compat":    {Type: ProviderTypeOpenAICompat, Headers: headers},
+		"vllm":      {Type: ProviderTypeVLLM, Headers: headers},
 	} {
 		if err := ValidateProviderCompatibility(name, cfg); err != nil {
 			t.Errorf("%s: unexpected error %v", name, err)

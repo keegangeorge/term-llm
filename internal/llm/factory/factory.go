@@ -199,6 +199,29 @@ func NewAPIKeyProvider(name string, providerType config.ProviderType, cfg *confi
 	return constructor(name, key, cfg, opts)
 }
 
+// compatHeaders copies configured headers for an OpenAI-compatible provider,
+// dropping blank values and the protocol-managed Authorization, Content-Type
+// and Accept headers so configuration cannot replace the API key or the
+// request encoding.
+func compatHeaders(configured map[string]string) map[string]string {
+	headers := make(map[string]string, len(configured))
+	for key, value := range configured {
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		if key == "" || value == "" {
+			continue
+		}
+		switch strings.ToLower(key) {
+		case "authorization", "content-type", "accept":
+			continue
+		}
+		headers[key] = value
+	}
+	if len(headers) == 0 {
+		return nil
+	}
+	return headers
+}
+
 // OpenAICompatReasoningParserOptions extracts reasoning-parser settings.
 func OpenAICompatReasoningParserOptions(cfg *config.ProviderConfig) (parseReasoning, includeReasoning *bool, thinkingParam string) {
 	if cfg == nil {
@@ -280,14 +303,14 @@ func buildConstructors() map[config.ProviderType]Constructor {
 		// Use provider name as display name, with first letter capitalized
 		displayName := strings.ToUpper(name[:1]) + name[1:]
 		if providerType == config.ProviderTypeVLLM {
-			p := opencompat.NewVLLMProviderFull(baseURL, chatURL, cfg.ResolvedAPIKey, cfg.Model, displayName)
+			p := opencompat.NewVLLMProviderFull(baseURL, chatURL, cfg.ResolvedAPIKey, cfg.Model, displayName, compatHeaders(cfg.Headers))
 			p.SetNoStreamOptions(cfg.NoStreamOptions)
 			p.SetVLLMThinkingParam(cfg.VLLMThinkingParam)
 			p.SetModelConfigs(cfg.ModelConfigs)
 			p.SetMaxOutputTokens(cfg.MaxOutputTokens)
 			return p, nil
 		}
-		p := opencompat.NewOpenAICompatProviderFull(baseURL, chatURL, cfg.ResolvedAPIKey, cfg.Model, displayName, nil)
+		p := opencompat.NewOpenAICompatProviderFull(baseURL, chatURL, cfg.ResolvedAPIKey, cfg.Model, displayName, compatHeaders(cfg.Headers))
 		p.SetNoStreamOptions(cfg.NoStreamOptions)
 		parseReasoning, includeReasoning, thinkingParam := OpenAICompatReasoningParserOptions(cfg)
 		p.SetReasoningParser(parseReasoning, includeReasoning, thinkingParam)

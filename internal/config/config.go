@@ -66,9 +66,9 @@ func ValidateProviderCompatibility(name string, cfg *ProviderConfig) error {
 	}
 	if len(cfg.Headers) > 0 {
 		switch InferProviderType(name, cfg.Type) {
-		case ProviderTypeAnthropic, ProviderTypeBedrock, ProviderTypeOpenAI:
+		case ProviderTypeAnthropic, ProviderTypeBedrock, ProviderTypeOpenAI, ProviderTypeOpenAICompat, ProviderTypeVLLM:
 		default:
-			return fmt.Errorf("provider %q: headers is only supported for anthropic, bedrock and openai providers", name)
+			return fmt.Errorf("provider %q: headers is only supported for anthropic, bedrock, openai, openai_compatible and vllm providers", name)
 		}
 	}
 	return nil
@@ -142,7 +142,7 @@ type ProviderConfig struct {
 	Reasoning                 string                `mapstructure:"reasoning"`                   // "auto"/empty, "enabled", or "disabled" for suffix-based reasoning efforts
 	Credentials               string                `mapstructure:"credentials"`                 // Provider-specific credential mode (for example "api_key" or "claude")
 	Env                       map[string]string     `mapstructure:"env"`                         // Extra subprocess env vars for providers that shell out (e.g. claude-bin)
-	Headers                   map[string]string     `mapstructure:"headers"`                     // Extra HTTP headers for Anthropic-protocol and OpenAI providers (values support ${ENV}, $(), op://, file://)
+	Headers                   map[string]string     `mapstructure:"headers"`                     // Extra HTTP headers for Anthropic-protocol, OpenAI, OpenAI-compatible and vLLM providers (values support ${ENV}, $(), op://, file://)
 	EnableHooks               bool                  `mapstructure:"enable_hooks"`                // Opt in to Claude Code hooks for claude-bin (disabled by default)
 	ThinkingSummaries         *bool                 `mapstructure:"thinking_summaries"`          // claude-bin: nil streams Claude's thinking summaries; false opts out
 	UseWebSocket              bool                  `mapstructure:"use_websocket"`               // Enable Responses-over-WebSocket for providers that support it
