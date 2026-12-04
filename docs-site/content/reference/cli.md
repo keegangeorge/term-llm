@@ -577,7 +577,11 @@ Install an extension from GitHub
 
 | Flag | Type | Description |
 |---|---|---|
+| `--accept-risk` | bool | With --yes, proceed even when the checks flag high-severity issues |
 | `--name` | string | Extension ID to install as (default: derived from the source) |
+| `--no-scan` | bool | Skip the AI review (the static check still runs) |
+| `--provider` | string | Provider and model for the AI review (provider:model) |
+| `--scan` | bool | Always run the AI review, even for official or CSS-only extensions |
 | `--yes, -y` | bool | Install without asking for confirmation |
 
 ### `term-llm extensions list`
@@ -602,9 +606,13 @@ Review and apply updates to installed extensions
 
 | Flag | Type | Description |
 |---|---|---|
+| `--accept-risk` | bool | With --yes, proceed even when the checks flag high-severity issues |
 | `--all` | bool | Update every installed extension |
 | `--allow-js` | bool | Approve updates that add JavaScript to a CSS-only extension |
+| `--no-scan` | bool | Skip the AI review (the static check still runs) |
+| `--provider` | string | Provider and model for the AI review (provider:model) |
 | `--ref` | string | Switch the tracked branch, tag or commit |
+| `--scan` | bool | Always run the AI review, even for official or CSS-only extensions |
 | `--yes, -y` | bool | Apply updates without asking for confirmation |
 
 ### `term-llm image`

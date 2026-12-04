@@ -11,6 +11,8 @@ import (
 
 var extensionsOptions extensionsapp.Options
 
+var extensionsScan, extensionsNoScan bool
+
 var extensionsCmd = &cobra.Command{
 	Use:   "extensions",
 	Short: "Install and manage web extensions",
@@ -34,6 +36,14 @@ Examples:
   term-llm extensions update --all
   term-llm extensions rollback dracula                  # undo the last update
   term-llm extensions remove dracula
+
+Safety checks:
+  Before an install or update, a static check flags patterns such as network
+  requests, eval, remote imports, token access and encoded blobs. It never
+  runs the code. For extensions with JavaScript from outside the term-llm
+  organization, term-llm then offers an AI review by the extension-reviewer
+  agent (default yes). Updates check only what changed. --yes alone does not
+  approve high-severity findings; add --accept-risk.
 
 Set GITHUB_TOKEN for private repositories and higher GitHub rate limits.`,
 	Args: cobra.NoArgs,
@@ -91,6 +101,12 @@ func extensionsOpts(cmd *cobra.Command) extensionsapp.Options {
 	opts.In = bufio.NewReader(cmd.InOrStdin())
 	opts.Out = cmd.OutOrStdout()
 	opts.Interactive = terminalpolicy.Interactive(os.Stdin, os.Stdout)
+	switch {
+	case extensionsScan:
+		opts.Scan = extensionsapp.ScanAlways
+	case extensionsNoScan:
+		opts.Scan = extensionsapp.ScanNever
+	}
 	return opts
 }
 
@@ -102,6 +118,13 @@ func init() {
 	extensionsUpdateCmd.Flags().BoolVar(&extensionsOptions.All, "all", false, "Update every installed extension")
 	extensionsUpdateCmd.Flags().BoolVarP(&extensionsOptions.Yes, "yes", "y", false, "Apply updates without asking for confirmation")
 	extensionsUpdateCmd.Flags().BoolVar(&extensionsOptions.AllowJS, "allow-js", false, "Approve updates that add JavaScript to a CSS-only extension")
+	for _, c := range []*cobra.Command{extensionsInstallCmd, extensionsUpdateCmd} {
+		c.Flags().BoolVar(&extensionsScan, "scan", false, "Always run the AI review, even for official or CSS-only extensions")
+		c.Flags().BoolVar(&extensionsNoScan, "no-scan", false, "Skip the AI review (the static check still runs)")
+		c.Flags().StringVar(&extensionsOptions.Provider, "provider", "", "Provider and model for the AI review (provider:model)")
+		c.Flags().BoolVar(&extensionsOptions.AcceptRisk, "accept-risk", false, "With --yes, proceed even when the checks flag high-severity issues")
+		c.MarkFlagsMutuallyExclusive("scan", "no-scan")
+	}
 	extensionsRemoveCmd.Flags().BoolVarP(&extensionsOptions.Yes, "yes", "y", false, "Remove without asking for confirmation")
 
 	extensionsCmd.AddCommand(extensionsListCmd, extensionsInstallCmd, extensionsUpdateCmd, extensionsRollbackCmd, extensionsRemoveCmd)

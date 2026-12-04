@@ -137,3 +137,11 @@ func (s Source) DefaultID() string {
 	}, name)
 	return strings.Trim(name, "-")
 }
+
+// OfficialOwner is the GitHub organization whose extensions count as official.
+// Official extensions skip the default AI review prompt; the static check still
+// runs on them.
+const OfficialOwner = "term-llm"
+
+// Official reports whether the source belongs to the term-llm organization.
+func (s Source) Official() bool { return strings.EqualFold(s.Owner, OfficialOwner) }

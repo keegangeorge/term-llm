@@ -1,6 +1,7 @@
 package extensions
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"os"
@@ -37,7 +38,8 @@ func newOptions(t *testing.T, input string, interactive bool) (Options, *bytes.B
 		commitB: {"extension.yaml": []byte("title: Glow\nformat_version: 1\ncss: style.css\njs: main.js\n"), "style.css": []byte("a{}"), "main.js": []byte("export function activate(){}")},
 	}}
 	out := &bytes.Buffer{}
-	return Options{Dir: filepath.Join(t.TempDir(), "extensions"), In: strings.NewReader(input), Out: out, Interactive: interactive, Fetcher: f}, out, f
+	// A fake reviewer by default, so no test reaches a real provider.
+	return Options{Dir: filepath.Join(t.TempDir(), "extensions"), In: bufio.NewReader(strings.NewReader(input)), Out: out, Interactive: interactive, Fetcher: f, Reviewer: &fakeReviewer{review: &Review{Summary: "Looks fine.", Model: "fake"}}}, out, f
 }
 
 func TestInstallAsksAndDefaultsToNo(t *testing.T) {
@@ -68,7 +70,8 @@ func TestInstallWithoutTerminalNeedsYes(t *testing.T) {
 }
 
 func TestUpdateWarnsWhenJavaScriptIsAdded(t *testing.T) {
-	opts, out, f := newOptions(t, "y\n", true)
+	// Accept the scan prompt's default, then approve the update.
+	opts, out, f := newOptions(t, "\ny\n", true)
 	opts.Yes = true
 	if err := opts.Install(context.Background(), "someone/glow"); err != nil {
 		t.Fatal(err)

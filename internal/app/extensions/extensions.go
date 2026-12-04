@@ -1,7 +1,6 @@
 package extensions
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -20,18 +19,28 @@ import (
 
 // Options carries the command's flags and terminal.
 type Options struct {
-	Dir         string
-	Name        string
-	Ref         string
-	All         bool
-	Yes         bool
-	AllowJS     bool
+	Dir     string
+	Name    string
+	Ref     string
+	All     bool
+	Yes     bool
+	AllowJS bool
+	// Scan is ScanAuto, ScanAlways or ScanNever.
+	Scan string
+	// Provider overrides the AI review's provider and model (provider:model).
+	Provider string
+	// AcceptRisk lets --yes proceed when the checks flag high-severity issues.
+	AcceptRisk  bool
 	In          io.Reader
 	Out         io.Writer
 	Interactive bool
 	// Fetcher overrides the GitHub fetcher (tests).
 	Fetcher ext.Fetcher
+	// Reviewer overrides the AI reviewer (tests).
+	Reviewer Reviewer
 }
+
+const noTerminalMessage = "confirmation required; re-run with --yes to proceed without a terminal"
 
 const rescanHint = "If term-llm serve web is running, select Rescan files in Settings → Extensions to load the change."
 
@@ -108,11 +117,11 @@ func (o Options) installer() (*ext.Installer, error) {
 
 // confirm asks a yes/no question that defaults to no. --yes answers it; without
 // a terminal the command refuses rather than guessing.
-func (o Options) confirm(question string) (bool, error) {
+func (o Options) confirm(action string) (bool, error) {
 	if o.Yes {
 		return true, nil
 	}
-	return o.ask(question, "confirmation required; re-run with --yes to proceed without a terminal")
+	return o.ask(action+"?", noTerminalMessage)
 }
 
 // ask always prompts, even with --yes. The caller's In should be a
@@ -122,11 +131,7 @@ func (o Options) ask(question, noTerminal string) (bool, error) {
 		return false, errors.New(noTerminal)
 	}
 	fmt.Fprintf(o.Out, "%s [y/N]: ", question)
-	r, ok := o.In.(*bufio.Reader)
-	if !ok {
-		r = bufio.NewReader(o.In)
-	}
-	line, err := r.ReadString('\n')
+	line, err := o.reader().ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, err
 	}
@@ -149,8 +154,16 @@ func (o Options) Install(ctx context.Context, source string) error {
 		fmt.Fprintln(o.Out, "\nThis extension contains JavaScript. It runs in your signed-in web session and can")
 		fmt.Fprintln(o.Out, "read your conversations and act as you. Only install code you trust.")
 	}
+	risky, err := o.checkSafety(ctx, plan)
+	if err != nil {
+		return err
+	}
 	fmt.Fprintln(o.Out)
-	if ok, err := o.confirm("Install " + plan.ID + "?"); err != nil || !ok {
+	confirm := o.confirm
+	if risky {
+		confirm = o.riskyConfirm
+	}
+	if ok, err := confirm("Install " + plan.ID); err != nil || !ok {
 		if err == nil {
 			fmt.Fprintln(o.Out, "Not installed.")
 		}
@@ -240,18 +253,16 @@ func (o Options) updateOne(ctx context.Context, in *ext.Installer, id string) (b
 	}
 	fmt.Fprintf(o.Out, "%s: %s → %s (%s)\n", id, short(plan.Current.Commit), short(plan.Commit), refLabel(plan.Source.Ref))
 	printChanges(o.Out, plan.Changes)
-	confirm := func() (bool, error) { return o.confirm("Update " + id + "?") }
 	if plan.AddsJS() {
 		fmt.Fprintln(o.Out, "  This update adds JavaScript to a CSS-only extension. JavaScript runs in your signed-in")
 		fmt.Fprintln(o.Out, "  web session and can read your conversations and act as you.")
-		if !o.AllowJS {
-			// --yes alone does not approve new JavaScript.
-			confirm = func() (bool, error) {
-				return o.ask("Update "+id+" and allow JavaScript?", "this update adds JavaScript; re-run with --allow-js to approve it without a terminal")
-			}
-		}
 	}
-	if ok, err := confirm(); err != nil || !ok {
+	risky, err := o.checkSafety(ctx, plan)
+	if err != nil {
+		return false, err
+	}
+	fmt.Fprintln(o.Out)
+	if ok, err := o.approveUpdate(id, plan.AddsJS(), risky); err != nil || !ok {
 		if err == nil {
 			fmt.Fprintf(o.Out, "Skipped %s.\n", id)
 		}
@@ -262,6 +273,21 @@ func (o Options) updateOne(ctx context.Context, in *ext.Installer, id string) (b
 	}
 	fmt.Fprintf(o.Out, "Updated %s. Undo with `term-llm extensions rollback %s`.\n", id, id)
 	return true, nil
+}
+
+// approveUpdate asks for an update. --yes alone approves neither new JavaScript
+// (that needs --allow-js) nor high-severity findings (--accept-risk).
+func (o Options) approveUpdate(id string, addsJS, risky bool) (bool, error) {
+	switch {
+	case risky && addsJS && !o.AllowJS:
+		fmt.Fprintln(o.Out, "\nThe checks flagged high-severity issues.")
+		return o.ask("Update "+id+" and allow JavaScript anyway?", "this update adds JavaScript and the checks flagged high-severity issues; re-run with --yes --allow-js --accept-risk to proceed without a terminal")
+	case risky:
+		return o.riskyConfirm("Update " + id)
+	case addsJS && !o.AllowJS:
+		return o.ask("Update "+id+" and allow JavaScript?", "this update adds JavaScript; re-run with --allow-js to approve it without a terminal")
+	}
+	return o.confirm("Update " + id)
 }
 
 func printChanges(out io.Writer, c *ext.Changes) {
@@ -312,7 +338,7 @@ func (o Options) Remove(id string) error {
 	if err != nil {
 		return err
 	}
-	if ok, err := o.confirm("Remove " + id + " and its rollback copy?"); err != nil || !ok {
+	if ok, err := o.confirm("Remove " + id + " and its rollback copy"); err != nil || !ok {
 		if err == nil {
 			fmt.Fprintln(o.Out, "Not removed.")
 		}

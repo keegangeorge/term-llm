@@ -45,6 +45,8 @@ type Plan struct {
 	Changes  *Changes
 	UpToDate bool
 	files    map[string][]byte
+	// previous holds the installed files an update replaces.
+	previous map[string][]byte
 }
 
 // Changes summarizes how an update differs from the installed files.
@@ -59,6 +61,14 @@ type Changes struct {
 
 // Files lists the plan's files in order.
 func (p *Plan) Files() []string { return sortedKeys(p.files) }
+
+// Contents returns the plan's files by relative path. Callers must not modify
+// the returned slices.
+func (p *Plan) Contents() map[string][]byte { return p.files }
+
+// PreviousContents returns the installed text of the files an update changes,
+// or nil for an install. Callers must not modify the returned slices.
+func (p *Plan) PreviousContents() map[string][]byte { return p.previous }
 
 // Size is the total byte size of the plan's files.
 func (p *Plan) Size() int {
@@ -165,6 +175,11 @@ func (in *Installer) plan(ctx context.Context, id string, src Source, current *I
 		}
 		p.Changes = diffFiles(installed, p.files)
 		p.Changes.Dropped = dropped
+		// Keep the old text of changed files so an update can be reviewed as a diff.
+		p.previous, err = in.readInstalledFiles(id, p.Changes.Changed)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return p, nil
 }
@@ -277,6 +292,29 @@ func (in *Installer) readInstalled(id string) (map[string][sha256.Size]byte, []s
 		return hashes, nil, nil
 	}
 	return hashes, dropped, err
+}
+
+// readInstalledFiles reads the named files of an installed extension, bounded
+// by the same total size as an extension.
+func (in *Installer) readInstalledFiles(id string, names []string) (map[string][]byte, error) {
+	root, err := os.OpenRoot(in.Dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	files := map[string][]byte{}
+	total := 0
+	for _, name := range names {
+		b, err := readBounded(root, id+"/"+name, MaxBytes)
+		if err != nil {
+			return nil, err
+		}
+		if total += len(b); total > MaxBytes {
+			return nil, fmt.Errorf("installed copy of %s exceeds %d bytes", id, MaxBytes)
+		}
+		files[name] = b
+	}
+	return files, nil
 }
 
 // Apply writes a plan into place. The new files are written and validated in a

@@ -46,6 +46,26 @@ Extensions never update on their own. An update lists the files it adds, changes
 
 Install records live in `extensions/extensions.lock.json`. Extensions you made yourself have no record, and `update` and `remove` refuse to touch them. Set `GITHUB_TOKEN` for private repositories and higher GitHub API rate limits; `GITHUB_API_URL` points at another API root, and the token is only sent to it over HTTPS or loopback. A running `term-llm serve web` picks up changes after **Rescan files** in Settings.
 
+### Safety checks
+
+Before every install and update, a static check reads the extension's JavaScript, CSS and SVG without running them and flags patterns such as network requests (`fetch`, `WebSocket`, `sendBeacon`), `eval`, remote or runtime-chosen imports, reading the web UI's sign-in token or browser storage, encoded strings, external URLs, minified code, remote CSS `url()` and scripts in SVG. Lines that are only comments are not checked for URLs, so bundled libraries' license headers don't flag. The check is a fixed set of patterns: text in the code cannot argue it out of a finding, but a determined author can write code it misses, and some findings are harmless. Findings are shown with their file, line and severity.
+
+For an extension with JavaScript from outside the `term-llm` GitHub organization, term-llm then offers an AI review:
+
+```text
+This extension contains JavaScript. Scan it before installing? [Y/n]
+```
+
+The review uses the built-in `extension-reviewer` agent's prompt and model preferences, and your default provider otherwise. It runs as a single model call with no tools: the extension's files are sent in the prompt as untrusted data, so nothing in them can make the reviewer run anything. It explains in plain words what the code does and lists concerns with a severity. Updates send added files, and diffs plus the full new text of changed files; when the manifest changes, its entry points are sent in full too. The static check on an update covers lines that are not already in the installed copy. Large extensions are reviewed in part, and the review says which files it skipped. Without a configured provider, only the static check runs.
+
+```bash
+term-llm extensions install owner/repo --scan              # always review, even official or CSS-only
+term-llm extensions install owner/repo --no-scan           # static check only
+term-llm extensions install owner/repo --provider claude-bin:sonnet
+```
+
+With `--yes`, the AI review runs without asking. When either check reports a high-severity issue, or the review runs but fails (a reply it can't read counts, since extension code can cause one on purpose), the confirmation asks to proceed anyway and `--yes` alone does not approve it; pass `--accept-risk` as well. Extensions that call the term-llm API read the sign-in token and get a high-severity static finding, as do bundles that build code at runtime with `new Function`, so installing them unattended needs `--accept-risk`. Neither check is a guarantee. Only install code you trust.
+
 ## Directory and manifest
 
 By default, extensions live in `$XDG_CONFIG_HOME/term-llm/extensions`, or `~/.config/term-llm/extensions` when XDG_CONFIG_HOME is unset:
