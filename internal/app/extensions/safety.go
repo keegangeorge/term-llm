@@ -31,26 +31,22 @@ func (o Options) checkSafety(ctx context.Context, p *ext.Plan) (bool, error) {
 	if !o.Interactive && !o.Yes {
 		return false, errors.New(noTerminalMessage)
 	}
-	files, previous := reviewFiles(p)
-	findings := ext.StaticCheckChanges(previous, files)
-	o.printFindings(findings, p.Current != nil)
-	risky := ext.HighestSeverity(findings) == ext.SeverityHigh
+	a := Assess(p)
+	o.printFindings(a.Findings, p.Current != nil)
+	risky := a.StaticRisky()
 
-	want, err := o.wantReview(p, files)
+	want, err := o.wantReview(p, a)
 	if err != nil || !want {
 		return risky, err
 	}
 	reviewer := o.Reviewer
 	if reviewer == nil {
-		reviewer = modelReviewer{provider: o.Provider}
+		reviewer = NewReviewer(o.Provider)
 	}
 	fmt.Fprintf(o.Out, "\nReviewing with the %s agent...\n", ReviewerAgent)
-	review, err := reviewer.Review(ctx, ReviewInput{
-		ID: p.ID, Manifest: p.Manifest, Source: p.Source,
-		Files: files, Previous: previous, Findings: findings, Update: p.Current != nil,
-	})
+	review, err := reviewer.Review(ctx, a.ReviewInput(p))
 	switch {
-	case errors.Is(err, errReviewUnavailable):
+	case ReviewUnavailable(err):
 		// No provider: the static check is all there is, as documented.
 		fmt.Fprintf(o.Out, "AI review skipped: %s\n", clean(err.Error()))
 		fmt.Fprintln(o.Out, "Only the static check ran. Configure a provider, or pass --provider, to review the code.")
@@ -101,14 +97,14 @@ func reviewFiles(p *ext.Plan) (map[string][]byte, map[string][]byte) {
 // wantReview decides whether to run the AI review, asking when the mode is
 // automatic and the extension has new JavaScript from outside the term-llm
 // organization.
-func (o Options) wantReview(p *ext.Plan, files map[string][]byte) (bool, error) {
+func (o Options) wantReview(p *ext.Plan, a Assessment) (bool, error) {
 	switch o.Scan {
 	case ScanNever:
 		return false, nil
 	case ScanAlways:
-		return len(files) > 0, nil
+		return len(a.Files) > 0, nil
 	}
-	if p.Source.Official() || !hasScript(files) {
+	if !a.ReviewRecommended {
 		return false, nil
 	}
 	if o.Yes || !o.Interactive {

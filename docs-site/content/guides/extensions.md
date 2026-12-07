@@ -66,6 +66,16 @@ term-llm extensions install owner/repo --provider claude-bin:sonnet
 
 With `--yes`, the AI review runs without asking. When either check reports a high-severity issue, or the review runs but fails (a reply it can't read counts, since extension code can cause one on purpose), the confirmation asks to proceed anyway and `--yes` alone does not approve it; pass `--accept-risk` as well. Extensions that call the term-llm API read the sign-in token and get a high-severity static finding, as do bundles that build code at runtime with `new Function`, so installing them unattended needs `--accept-risk`. Neither check is a guarantee. Only install code you trust.
 
+### Installing from Settings
+
+**Settings → Extensions → Install from GitHub** takes the same sources as the command. **Preview** downloads and validates the extension on the server and shows its source, commit, whether it contains JavaScript, its files and the static check's findings. Nothing is written until you install.
+
+For JavaScript from outside the `term-llm` organization, **Scan for safety with the AI reviewer first** is checked by default. With it checked, the button reads **Scan and install**: the review runs first, and if either check reports a high-severity issue, or the review fails, nothing installs. The review stays on screen and **Install** stays disabled until you tick the box that accepts the risk. The review uses the server's default provider and the `extension-reviewer` agent's preferences.
+
+Installed extensions show their source and commit in the list, with **Check for update**, **Roll back** (after an update) and **Remove**. An update shows the files it changes and is checked the same way; one that adds JavaScript to a CSS-only extension needs **Allow this extension to run JavaScript** ticked. Installs start disabled, like from the command line; turn them on in the list and save. **Install under a different ID** picks the ID when the default one is taken. Each preview gets one AI review; preview again for a fresh one. Previews expire after 15 minutes, and the files installed are exactly the ones previewed and reviewed.
+
+These are ordinary signed-in API calls, so an enabled JavaScript extension can make them too, and install and enable more code without asking. That follows from extensions running as you; it is one more reason to enable only JavaScript you trust.
+
 ## Directory and manifest
 
 By default, extensions live in `$XDG_CONFIG_HOME/term-llm/extensions`, or `~/.config/term-llm/extensions` when XDG_CONFIG_HOME is unset:
