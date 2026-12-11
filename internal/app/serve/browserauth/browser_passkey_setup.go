@@ -12,6 +12,7 @@ import (
 type Options struct {
 	UserName, DisplayName string
 	TrustedProxies        []string
+	SessionLifetimes      passkeyauth.SessionLifetimes
 	Bootstrap             func(bool) ([]byte, string, error)
 	Recovery              func(bool) ([]byte, error)
 }
@@ -37,6 +38,7 @@ func Open(stderr io.Writer, endpoint passkeyauth.Endpoint, authFile string, opts
 		Path:            sessionFile,
 		RPID:            endpoint.RPID,
 		UserID:          authStore.User().ID,
+		Lifetimes:       opts.SessionLifetimes,
 		ValidCredential: authStore.HasCredential,
 		Warnf:           func(format string, args ...any) { fmt.Fprintf(stderr, "SECURITY: "+format+"\n", args...) },
 	})

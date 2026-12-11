@@ -87,7 +87,11 @@ a shared directory's permissions.
 The Security panel can add/name multiple passkeys, remove any non-final
 credential, show the active session count, revoke other sessions, and sign out.
 Adding or deleting a passkey requires a fresh passkey assertion. Sessions have a
-12-hour idle and seven-day absolute lifetime. The browser receives a host-only,
+12-hour idle and seven-day absolute lifetime by default; set
+`--passkey-session-idle` and `--passkey-session-max-age` (Go durations such as
+`720h`, up to 400 days) to keep trusted browsers signed in longer. Changed
+lifetimes apply to existing sessions on the next start, so raising them does not
+sign anyone out. The browser receives a host-only,
 HttpOnly, SameSite=Strict cookie scoped to the Hub mount; only its SHA-256 hash
 is stored. Session activity checkpoints are rate-limited to five-minute
 intervals and written atomically; security changes such as logout and revocation

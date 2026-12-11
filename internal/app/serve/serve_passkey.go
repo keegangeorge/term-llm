@@ -54,6 +54,7 @@ func openWebPasskeys(stderr io.Writer, endpoint passkeyauth.Endpoint, opts *Opti
 	}
 	runtime, display, cleanup, err := browserauth.Open(stderr, endpoint, authFile, browserauth.Options{
 		UserName: "Web operator", DisplayName: "term-llm Web", TrustedProxies: opts.PasskeyTrustedProxies,
+		SessionLifetimes: passkeyauth.SessionLifetimes{Idle: opts.PasskeySessionIdle, Absolute: opts.PasskeySessionMaxAge},
 		Bootstrap: func(needed bool) ([]byte, string, error) {
 			return browserauth.ResolveBootstrapSecret(stderr, needed, opts.PasskeyBootstrapFile, "TERM_LLM_SERVE_BOOTSTRAP_TOKEN", opts.PrintPasskeyBootstrap, stderr)
 		},

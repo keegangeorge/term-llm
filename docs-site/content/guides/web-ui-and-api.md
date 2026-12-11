@@ -620,7 +620,7 @@ are stored alongside them. Both are separate from Hub authentication state.
 `--passkey-auth-file` can override the credential location; its directory must be
 private (0700 on Unix). State is locked against overlapping processes. Valid
 browser sessions survive restarts, with a 12-hour idle and seven-day absolute
-lifetime. Cookies are HttpOnly, SameSite=Strict, path-scoped, and Secure on HTTPS.
+lifetime by default (`--passkey-session-idle`, `--passkey-session-max-age`). Cookies are HttpOnly, SameSite=Strict, path-scoped, and Secure on HTTPS.
 Sign out revokes the current session; "Revoke other sessions" leaves the current
 one signed in. Expiry offers a passkey sign-in link, with a mount-scoped return
 path to your conversation. No bearer token is sent in browser Authorization
