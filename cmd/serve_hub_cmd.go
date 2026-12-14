@@ -54,6 +54,9 @@ development.`,
 }
 
 func runServeHub(cmd *cobra.Command, args []string) error {
+	if err := validatePasskeySessionFlags(cmd.Flags(), serveHubFlags.AuthMode); err != nil {
+		return err
+	}
 	return hubhost.Run(cmd.Context(), serveHubFlags, apphub.Invocation{Flags: apphub.FlagState{BasePath: cmd.Flags().Changed("base-path")}, Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr()})
 }
 
@@ -72,8 +75,7 @@ func init() {
 	serveHubCmd.Flags().StringVar(&serveHubFlags.BootstrapTokenFile, "passkey-bootstrap-token-file", "", "Private file containing the first-passkey setup secret")
 	serveHubCmd.Flags().StringVar(&serveHubFlags.RecoveryTokenFile, "passkey-recovery-token-file", "", "Private file containing a short-lived passkey recovery secret")
 	serveHubCmd.Flags().BoolVar(&serveHubFlags.PrintBootstrapToken, "print-passkey-bootstrap-token", false, "Print a generated first-passkey setup code even when output is not interactive (unsafe for service logs)")
-	serveHubCmd.Flags().DurationVar(&serveHubFlags.PasskeySessionIdle, "passkey-session-idle", 0, "Sign a passkey browser session out after this long without requests (default 12h)")
-	serveHubCmd.Flags().DurationVar(&serveHubFlags.PasskeySessionMaxAge, "passkey-session-max-age", 0, "Sign a passkey browser session out this long after login regardless of activity (default 168h; max 9600h)")
+	bindPasskeySessionFlags(serveHubCmd.Flags(), &serveHubFlags.PasskeySessionIdle, &serveHubFlags.PasskeySessionMaxAge)
 	serveHubCmd.Flags().StringSliceVar(&serveHubFlags.PasskeyTrustedProxies, "passkey-trusted-proxy", nil, "Trusted reverse-proxy IP or CIDR allowed to supply X-Forwarded-For (repeatable)")
 	serveHubCmd.Flags().StringVar(&serveHubFlags.RegistrationToken, "registration-token", "", "Token that allows reverse nodes to self-register (defaults to $TERM_LLM_HUB_REGISTRATION_TOKEN; empty disables registration)")
 }

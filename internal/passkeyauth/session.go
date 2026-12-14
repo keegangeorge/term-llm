@@ -49,6 +49,10 @@ type SessionInfo struct {
 	AbsoluteExpiresAt  time.Time `json:"absolute_expires_at"`
 }
 
+func (i SessionInfo) expired(now time.Time) bool {
+	return !now.Before(i.IdleExpiresAt) || !now.Before(i.AbsoluteExpiresAt)
+}
+
 type IssuedSession struct {
 	Token string
 	Info  SessionInfo
@@ -111,13 +115,13 @@ func (l SessionLifetimes) Resolve() (SessionLifetimes, error) {
 		l.Idle = SessionIdleLifetime
 	}
 	if l.Absolute == 0 {
-		l.Absolute = max(SessionAbsoluteLifetime, l.Idle)
+		l.Absolute = SessionAbsoluteLifetime
 	}
 	switch {
 	case l.Idle < time.Minute || l.Absolute < time.Minute:
 		return SessionLifetimes{}, fmt.Errorf("passkey session lifetimes must be at least one minute")
 	case l.Idle > l.Absolute:
-		return SessionLifetimes{}, fmt.Errorf("passkey session idle lifetime %s exceeds absolute lifetime %s", l.Idle, l.Absolute)
+		return SessionLifetimes{}, fmt.Errorf("passkey session idle lifetime %s exceeds absolute lifetime %s; set --passkey-session-max-age to at least --passkey-session-idle", l.Idle, l.Absolute)
 	case l.Absolute > MaxSessionLifetime:
 		return SessionLifetimes{}, fmt.Errorf("passkey session absolute lifetime %s exceeds the %s maximum", l.Absolute, MaxSessionLifetime)
 	}
@@ -293,6 +297,11 @@ func (s *Sessions) open() error {
 			changed = true
 			continue
 		}
+		// A longer lifetime must never revive a session that already expired.
+		if r.info.expired(now) {
+			changed = true
+			continue
+		}
 		if s.applyLifetimesLocked(r) {
 			changed = true
 		}
@@ -306,7 +315,7 @@ func (s *Sessions) open() error {
 			changed = true
 			continue
 		}
-		if !now.Before(r.info.IdleExpiresAt) || !now.Before(r.info.AbsoluteExpiresAt) || (s.validCredential != nil && !s.validCredential(r.info.CredentialRecordID)) {
+		if r.info.expired(now) || (s.validCredential != nil && !s.validCredential(r.info.CredentialRecordID)) {
 			changed = true
 			continue
 		}
@@ -344,10 +353,10 @@ func decodePersistedSession(saved persistedSessionRecord) (*sessionRecord, error
 	if saved.CredentialRecordID == "" {
 		return nil, fmt.Errorf("credential record ID is required")
 	}
-	// Expiries are recomputed from CreatedAt and LastSeenAt with the current
-	// lifetimes (see applyLifetimesLocked), so changing the configuration
-	// extends or shortens existing sessions instead of discarding them.
-	if saved.CreatedAt.IsZero() || saved.LastSeenAt.Before(saved.CreatedAt) {
+	// The previous lifetimes may differ, but their deadlines must be consistent.
+	if saved.CreatedAt.IsZero() || saved.LastSeenAt.Before(saved.CreatedAt) ||
+		!saved.LastSeenAt.Before(saved.IdleExpiresAt) || saved.IdleExpiresAt.After(saved.AbsoluteExpiresAt) ||
+		saved.AbsoluteExpiresAt.After(saved.CreatedAt.Add(MaxSessionLifetime)) {
 		return nil, fmt.Errorf("invalid session timestamps")
 	}
 	var h [sha256.Size]byte
@@ -441,7 +450,9 @@ func (s *Sessions) Authenticate(token string) (Principal, error) {
 	}
 	r.info.LastSeenAt = activityAt
 	r.info.IdleExpiresAt = minTime(activityAt.Add(s.idleLifetime), r.info.AbsoluteExpiresAt)
-	if s.path != "" && activityAt.Sub(r.persistedLastSeen) >= SessionActivityWriteInterval && activityAt.Sub(s.lastCheckpointAt) >= SessionActivityWriteInterval && !now.Before(s.checkpointRetryAfter) {
+	// Keep the checkpoint interval shorter than even the minimum idle timeout.
+	interval := min(SessionActivityWriteInterval, s.idleLifetime/2)
+	if s.path != "" && activityAt.Sub(r.persistedLastSeen) >= interval && activityAt.Sub(s.lastCheckpointAt) >= interval && !now.Before(s.checkpointRetryAfter) {
 		if err := s.writeLocked(); err != nil {
 			s.checkpointRetryAfter = now.Add(time.Minute)
 			checkpointErr = err
@@ -625,7 +636,7 @@ func (s *Sessions) failSecurityWriteLocked(cause error) error {
 }
 func (s *Sessions) pruneLocked(now time.Time) {
 	for _, r := range s.byID {
-		if !now.Before(r.info.IdleExpiresAt) || !now.Before(r.info.AbsoluteExpiresAt) {
+		if r.info.expired(now) {
 			s.deleteLocked(r)
 		}
 	}

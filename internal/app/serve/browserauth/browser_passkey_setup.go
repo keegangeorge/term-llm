@@ -19,6 +19,10 @@ type Options struct {
 
 // Open centralizes private storage, locking and secret lifetimes.
 func Open(stderr io.Writer, endpoint passkeyauth.Endpoint, authFile string, opts Options) (_ *Runtime, _ string, cleanup func() error, err error) {
+	// Validate before creating the private directory, lock, or credential store.
+	if _, err := opts.SessionLifetimes.Resolve(); err != nil {
+		return nil, "", nil, err
+	}
 	unlockPasskeyState, err := lockHubPasskeyState(authFile)
 	if err != nil {
 		return nil, "", nil, err
