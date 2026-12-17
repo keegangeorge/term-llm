@@ -26,6 +26,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/app/chat` — runs the interactive `term-llm chat` TUI: orchestration, sessions, handover and reload.
 - `internal/app/extensions` — implements `term-llm extensions`: installing, updating, rolling back, removing and listing web extensions.
 - `internal/app/image` — implements image operation validation and request preparation.
+- `internal/app/mcpauth` — implements the MCP OAuth login, status, and logout commands.
 - `internal/app/memory` — implements the `term-llm memory` command family.
 - `internal/app/models` — implements `term-llm models`, listing and caching provider model catalogs.
 - `internal/app/notify` — implements the `term-llm notify` command family.
@@ -42,6 +43,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/app/proxy/grantscope` — fingerprints the upstream scope of proxy client approvals.
 - `internal/app/proxy/ledger` — commits proxy request and money-history row pairs together.
 - `internal/app/proxy/legacyconfig` — migrates stored credential-proxy configuration between schema versions.
+- `internal/app/proxy/mcpbridge` — manages remote MCP authorization, credential custody and Streamable HTTP forwarding independently of the proxy's generic route editor.
 - `internal/app/proxy/moneytimeline` — builds local-calendar proxy charts from frozen money evidence and UTC rollups.
 - `internal/app/proxy/nativeoauth` — parses native OAuth requests and classifies issuer failures without exposing credentials.
 - `internal/app/proxy/nativeusage` — represents upstream subscription quotas as independent, provider-defined windows.
@@ -77,6 +79,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/app/serve/csp` — builds the web UI Content-Security-Policy, rewrites it for Hub proxying and records browser violation reports for Settings → Extensions.
 - `internal/app/serve/extasset` — serves enabled web extension assets from the current snapshot.
 - `internal/app/serve/extdbweb` — owns the lifetime and wire contract of enabled extension databases.
+- `internal/app/serve/extinstall` — holds the web Settings install flow's pending plans, approval rules and JSON views.
 - `internal/app/serve/filechanges` — serves session file-change history and Git diff endpoints.
 - `internal/app/serve/hub` — provides shared Hub configuration, authentication, protocol and dashboard helpers.
 - `internal/app/serve/hubhost` — hosts the Hub HTTP control plane, proxy, and reverse-node transport.

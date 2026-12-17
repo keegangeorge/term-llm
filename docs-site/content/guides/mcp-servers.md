@@ -79,6 +79,37 @@ This adds Exa's free remote MCP endpoint. To use your own Exa key with this manu
 
 `mcp.json` is written atomically with private (`0600`) permissions. If it is a symlink, the file it points to is updated.
 
+### One-off servers with `--mcp-config`
+
+Pass `--mcp-config <file-or-json>` on `ask`, `chat`, `exec`, `loop`, `edit`, `mcp login`, or `mcp logout` to supply MCP server definitions for a single run without modifying `mcp.json`:
+
+```bash
+# Start all servers from a project's .mcp.json for one run
+term-llm ask --mcp-config ./.mcp.json "summarise open issues"
+
+# Repeat the flag for multiple documents or inline JSON
+term-llm chat --mcp-config ./a.json --mcp-config '{"mcpServers":{"x":{"command":"x-mcp"}}}'
+
+# Start only a subset from global + overlay servers
+term-llm ask --mcp-config ./ci-mcp.json --mcp github "check CI status"
+
+# Ignore global mcp.json completely (only the overlay exists for this run)
+term-llm exec --strict-mcp-config --mcp-config ./ci-mcp.json "check deploy status"
+
+# Sign in to an OAuth-protected HTTP server from an overlay file
+term-llm mcp login --mcp-config ./ci-mcp.json github
+```
+
+- **Accepted shapes**: both Claude Code's `{"mcpServers": {...}}` (`.mcp.json`) and term-llm's `{"servers": {...}}` formats are accepted. Exactly one of those top-level keys must be present; other top-level keys such as `$schema` are ignored. Values whose trimmed text begins with `{` are parsed as inline JSON; all other values are treated as file paths relative to the current directory.
+- **Repeating the flag**: unlike Claude Code's variadic `--mcp-config a.json b.json`, repeat `--mcp-config` for each document (`--mcp-config a.json --mcp-config b.json`). Later documents override earlier ones on duplicate server names.
+- **Fields and expansion**: allowed per-server fields are `type` (`""`, `"stdio"`, or `"http"`; legacy `"sse"` is rejected), `command`, `args`, `env`, `url`, `headers`, `oauth`, `always_load`, and `sampling`. Paired-device fields (`linked_devices`, `linked_installer`) are rejected. `${VAR}` and `${VAR:-default}` are expanded in `command`, `args`, and `url` at parse time (an unset variable without a default is an error). In `env` and `headers`, a value that is entirely one reference (`${VAR}`, `${VAR:-default}`, `op://`, `srv://`, `file://`, `$()`) keeps term-llm's connect-time deferred resolution; references embedded in a longer value, such as `"Authorization": "Bearer ${API_KEY}"`, are expanded at parse time like Claude Code (an unset variable without a default is an error).
+- **Merge and `--strict-mcp-config`**: in non-strict mode, overlay servers are added to the global `mcp.json` catalogue and a name collision with an existing `mcp.json` server is an error. With `--strict-mcp-config`, global `mcp.json` is not read at all; passing `--strict-mcp-config` without `--mcp-config` yields no MCP servers. In strict chat sessions, `/mcp add` is disabled.
+- **Selection and failure handling**: without `--mcp`, all overlay servers are auto-selected alongside any agent default or restored selection on a best-effort basis — if an auto-selected overlay server is denied by agent policy, fails to start, requires sign-in, or exposes no tools, term-llm logs a warning to stderr and continues (failing with "no tools available" only if none of the selected servers come up). Servers explicitly named in `--mcp` remain required and fail closed. Document parse and validation errors are always fatal.
+- **Persistence and resume**: overlay definitions are never written to `mcp.json`, session records, or job records. Session `MCP` selections exclude overlay names, and `--strict-mcp-config` runs never rewrite a resumed session's stored selection — resuming later without the flag restores the pre-overlay selection. In chat, `/new` and `/clear` keep the overlay servers that were active; switching to an existing session or handing over keeps the overlay in the `/mcp` catalogue without auto-selecting it. New sessions created in a `--strict-mcp-config` run store the selection the agent or resumed session would have used without the overlay, and `/mcp add` refuses names defined by `--mcp-config`.
+- **Sub-agents and serve**: `--mcp-config` is not available on `serve` / web sessions, and sub-agents (`spawn_agent`) and background jobs do not inherit a parent command's overlay.
+
+> **Trust note**: a `--mcp-config` document has the same capabilities as `mcp.json` (running local `stdio` commands and resolving `$()`, `op://`, and `file://` values in `env` and `headers`) and is trusted because you explicitly passed it. Prefer files or `${VAR}` references over inline JSON containing literal tokens, since command-line arguments are visible in `ps` and shell history.
+
 ### Restrict servers to trusted agents
 
 Keep connection details in `mcp.json`, and put term-llm access policy in
@@ -450,6 +481,13 @@ tool_discovery:
 `max_active_tools` limits the dynamic provider-visible working set, not the number of tools that may be discovered during a session. It defaults to 300; `0` also selects that default rather than disabling discovery. When the working set is full, term-llm first evicts an unpinned tool that has not yet been sent to the provider, then prefers tools that have never been called before falling back to least-recently-used called tools. Pinned and `always_load` tools do not consume this dynamic limit and are never evicted. Eviction only changes schema visibility, not authorization: evicted tools remain searchable and can be activated again. If every eligible victim has already been sent, changing the visible schema set may reset provider conversation or prompt-cache state to keep the next request correct.
 
 ChatGPT OAuth `gpt-6-luna` supports native client-executed search. Qwen/Ollama and conventional providers use portable search. Native loading keeps selected schemas in provider discovery output rather than rebuilding the ordinary top-level tool array. Selected MCP tools are grouped under their server namespace on the ChatGPT wire, but discovery, authorization, and execution remain child-granular: selecting one child never loads its siblings. Namespace descriptions use bounded MCP server instructions/metadata when available.
+
+CLI-backed providers run the tool loop inside their own client, so term-llm cannot add a tool to them in the middle of a turn. They always receive every authorised schema. When the catalogue is deferred, claude-bin and agy-bin use the client's own deferred loading for the MCP tools that are not pinned:
+
+- claude-bin turns on Claude Code's `ToolSearch` tool (`--tools ToolSearch`, `ENABLE_TOOL_SEARCH=true`) and sends `anthropic/alwaysLoad` only for the tools that stay loaded. With `providers.claude-bin.thinking_summaries: false`, claude-bin sets `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS`, which turns tool search off, so Claude Code loads every MCP tool.
+- agy-bin sends `antigravity/alwaysLoad` only for the tools that stay loaded. agy loads the other tools lazily and calls them through its `call_mcp_tool` tool.
+
+term-llm's own tools (such as `shell`, `edit_file`, `read_file` and `spawn_script`), MCP `always_load` tools, explicitly allowed tools and a forced tool choice always stay loaded. Set `mode: eager` to turn this off. grok-bin, cursor-bin and vibe-bin always load every schema.
 
 The provider-neutral catalogue still retains each tool's flattened executable name (`server__tool`) alongside explicit namespace and child identity. Portable discovery and function-only providers continue using the flattened name, so sessions can move across providers. Native namespace calls are routed through the explicit identity metadata and must match a currently loaded, authorised child; term-llm does not infer authorization by splitting a name or by accepting a namespace alone.
 

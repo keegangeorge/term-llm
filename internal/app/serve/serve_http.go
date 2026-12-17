@@ -209,9 +209,7 @@ func (s *serveServer) httpHandler() http.Handler {
 
 	if s.cfg.ui {
 		inner.HandleFunc("/", s.cors(s.handleUI)) // catch-all SPA
-		inner.HandleFunc(csp.ReportPath, func(w http.ResponseWriter, r *http.Request) {
-			s.csp.Report(w, r, s.cfg.basePath, s.bearerTokenValid(r))
-		})
+		inner.HandleFunc(csp.ReportPath, s.csp.ReportHandler(s.cfg.basePath, s.bearerTokenValid))
 	}
 	s.linkedDevices.SetPeerHandler(s.reloadTransport().Handler(inner))
 

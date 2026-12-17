@@ -94,6 +94,11 @@ func (h *Host) Report(w http.ResponseWriter, r *http.Request, basePath string, v
 	reports.serve(w, r, peers.Peer(r), scope)
 }
 
+// ReportHandler serves Report under basePath; viaHub decides Report's viaHub per request.
+func (h *Host) ReportHandler(basePath string, viaHub func(*http.Request) bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { h.Report(w, r, basePath, viaHub(r)) }
+}
+
 // Status is the CSP section of the extensions status response.
 type Status struct {
 	Mode       Mode        `json:"mode"`
