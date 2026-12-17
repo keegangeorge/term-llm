@@ -11,7 +11,13 @@ import {
   type WebExtension,
 } from '../stores/extension-runtime';
 import { errorMessage } from '../domain/text';
-import { ExtensionInstallForm, ExtensionPlanReview, shortCommit } from './ExtensionInstall';
+import {
+  ExtensionInstallForm,
+  ExtensionPlanReview,
+  permissionKinds,
+  permissionLabels,
+  shortCommit,
+} from './ExtensionInstall';
 import type { ExtensionPlan } from '../stores/extension-runtime';
 import { extensionInstallEndpoints } from '../api/extension-install';
 
@@ -28,18 +34,9 @@ function doneNotice(plan: ExtensionPlan) {
   return what;
 }
 
-const permissionLabels = {
-  connect: 'Connects to',
-  img: 'Images from',
-  font: 'Fonts from',
-  style: 'Stylesheets from',
-} as const;
-
 /** Declared hosts and recent policy violations attributed to one extension. */
 function ExtensionNetwork({ entry, status }: { entry: WebExtension; status: ExtensionStatus }) {
-  const declared = (Object.keys(permissionLabels) as (keyof typeof permissionLabels)[]).filter(
-    (kind) => entry.permissions?.[kind]?.length,
-  );
+  const declared = permissionKinds.filter((kind) => entry.permissions?.[kind]?.length);
   const violations = (status.csp?.violations || [])
     .filter((violation) => violation.extension === entry.id)
     .slice(0, 3);

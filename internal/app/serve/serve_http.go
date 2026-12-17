@@ -209,7 +209,7 @@ func (s *serveServer) httpHandler() http.Handler {
 
 	if s.cfg.ui {
 		inner.HandleFunc("/", s.cors(s.handleUI)) // catch-all SPA
-		inner.HandleFunc(csp.ReportPath, s.csp.ReportHandler(s.cfg.basePath, s.bearerTokenValid))
+		inner.HandleFunc(csp.ReportPath, s.csp.ReportHandler(csp.Site{BasePath: s.cfg.basePath, PublicURL: s.cfg.publicURL, ViaHub: s.bearerTokenValid, NoToken: s.cfg.token == ""}))
 	}
 	s.linkedDevices.SetPeerHandler(s.reloadTransport().Handler(inner))
 

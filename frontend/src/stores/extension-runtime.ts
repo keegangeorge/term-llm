@@ -85,6 +85,10 @@ export interface ExtensionPlan {
   official: boolean;
   has_js: boolean;
   adds_js: boolean;
+  /** Hosts added to the page policy while enabled. */
+  permissions?: ExtensionPermissions;
+  /** For updates, the declared hosts the installed copy lacks. */
+  added_permissions?: ExtensionPermissions;
   up_to_date: boolean;
   file_count: number;
   size: number;

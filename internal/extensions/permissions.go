@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -160,9 +161,12 @@ func validatePermissionHost(host string) error {
 // EnabledPermissions merges the origins of enabled, error-free extensions in
 // enablement order. Disabled extensions never widen the policy.
 func (m *Manager) EnabledPermissions() Permissions {
-	s := m.Status()
+	// Read the snapshot directly: Status would also copy the CSP violations.
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	var merged Permissions
-	if s.Disabled {
+	s := m.current
+	if s == nil || s.Disabled {
 		return merged
 	}
 	seen := map[string]bool{}
@@ -186,4 +190,38 @@ func (m *Manager) EnabledPermissions() Permissions {
 		}
 	}
 	return merged
+}
+
+// AddedPermissions returns the origins an update declares that the installed
+// copy does not. Installs return every declared origin. An installed manifest
+// that no longer parses counts as declaring nothing.
+func (p *Plan) AddedPermissions() Permissions {
+	if p.Current == nil {
+		return p.Manifest.Permissions
+	}
+	old, changed := p.previous["extension.yaml"]
+	if !changed {
+		return Permissions{}
+	}
+	var installed Manifest
+	if yaml.Unmarshal(old, &installed) != nil || installed.Permissions.normalize() != nil {
+		installed.Permissions = Permissions{}
+	}
+	next := p.Manifest.Permissions
+	return Permissions{
+		Connect: missingFrom(next.Connect, installed.Permissions.Connect),
+		Img:     missingFrom(next.Img, installed.Permissions.Img),
+		Font:    missingFrom(next.Font, installed.Permissions.Font),
+		Style:   missingFrom(next.Style, installed.Permissions.Style),
+	}
+}
+
+func missingFrom(values, existing []string) []string {
+	var out []string
+	for _, v := range values {
+		if !slices.Contains(existing, v) {
+			out = append(out, v)
+		}
+	}
+	return out
 }

@@ -152,3 +152,27 @@ func TestPermissionEditsChangeGeneration(t *testing.T) {
 		t.Fatal("a permission edit must produce a new generation so pages reload with the new policy")
 	}
 }
+
+func TestPlanAddedPermissions(t *testing.T) {
+	next := Manifest{Permissions: Permissions{Connect: []string{"https://kept.example.com", "https://new.example.com"}, Font: []string{"https://fonts.example.com"}}}
+	installed := "id: x\npermissions:\n  connect: [https://KEPT.example.com]\n  img: [https://dropped.example.com]\n"
+	for name, tc := range map[string]struct {
+		plan Plan
+		want Permissions
+	}{
+		"install declares everything":     {Plan{Manifest: next}, next.Permissions},
+		"unchanged manifest adds nothing": {Plan{Manifest: next, Current: &Installed{}}, Permissions{}},
+		"update adds new origins only": {
+			Plan{Manifest: next, Current: &Installed{}, previous: map[string][]byte{"extension.yaml": []byte(installed)}},
+			Permissions{Connect: []string{"https://new.example.com"}, Font: []string{"https://fonts.example.com"}},
+		},
+		"unreadable installed manifest": {
+			Plan{Manifest: next, Current: &Installed{}, previous: map[string][]byte{"extension.yaml": []byte("permissions: [")}},
+			next.Permissions,
+		},
+	} {
+		if got := tc.plan.AddedPermissions(); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: AddedPermissions = %+v, want %+v", name, got, tc.want)
+		}
+	}
+}

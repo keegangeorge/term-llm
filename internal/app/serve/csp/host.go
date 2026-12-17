@@ -3,6 +3,7 @@ package csp
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	apphub "github.com/term-llm/term-llm/internal/app/serve/hub"
@@ -73,30 +74,56 @@ func (h *Host) ApplyShell(header http.Header, page []byte, basePath string, extr
 	Apply(header, mode, policy)
 }
 
-// Report serves the report endpoint for a UI under basePath. Reports must
-// describe a document on the request's host below basePath. viaHub marks a
-// request carrying the node token, which the Hub injects: the Hub's public
-// host (X-Forwarded-Host) and node mount are then in scope too, and the Hub
-// strips client-supplied copies of both headers.
-func (h *Host) Report(w http.ResponseWriter, r *http.Request, basePath string, viaHub bool) {
-	scope := Scope{Hosts: []string{r.Host}, Prefixes: []string{basePath}}
-	if viaHub {
-		scope.Hosts = append(scope.Hosts, r.Header.Get("X-Forwarded-Host"))
-		if mount := r.Header.Get(widgets.PublicPrefixHeader); mount != "" {
-			scope.Prefixes = append(scope.Prefixes, mount)
+// Site describes where a serve process's UI is visible to browsers.
+type Site struct {
+	// BasePath is the UI mount on the request's own host.
+	BasePath string
+	// PublicURL is the browser-visible origin and optional prefix behind a
+	// named reverse proxy, which may forward with a loopback Host.
+	PublicURL string
+	// ViaHub reports whether r carries the node token, which only the Hub
+	// injects and which makes it strip client-supplied forwarding headers.
+	ViaHub func(*http.Request) bool
+	// NoToken marks a node without a token, which the Hub reaches without
+	// one: its forwarding headers are always used. Such a node's reports are
+	// no more trusted than any other request to it.
+	NoToken bool
+}
+
+// scope lists the documents r may report on: the request's host below
+// BasePath, the public URL's host below BasePath or its own prefix, and,
+// for Hub requests, the Hub's public host (X-Forwarded-Host) below the node
+// mount only.
+func (s Site) scope(r *http.Request) Scope {
+	scope := Scope{{Host: r.Host, Prefix: s.BasePath}}
+	if u, err := url.Parse(strings.TrimSpace(s.PublicURL)); err == nil && u.Host != "" {
+		scope = append(scope, ScopeRule{Host: u.Host, Prefix: s.BasePath})
+		if p := strings.TrimRight(u.Path, "/"); p != "" {
+			scope = append(scope, ScopeRule{Host: u.Host, Prefix: p})
 		}
 	}
+	if s.NoToken || (s.ViaHub != nil && s.ViaHub(r)) {
+		if mount := r.Header.Get(widgets.PublicPrefixHeader); mount != "" {
+			scope = append(scope, ScopeRule{Host: r.Header.Get("X-Forwarded-Host"), Prefix: mount})
+		}
+	}
+	return scope
+}
+
+// Report serves the report endpoint for site. Reports must describe a
+// document in site's scope (see Site.scope).
+func (h *Host) Report(w http.ResponseWriter, r *http.Request, site Site) {
 	var reports *Recorder
 	var peers *apphub.ClientPeerResolver
 	if h != nil {
 		reports, peers = h.reports, h.peers
 	}
-	reports.serve(w, r, peers.Peer(r), scope)
+	reports.serve(w, r, peers.Peer(r), site.scope(r))
 }
 
-// ReportHandler serves Report under basePath; viaHub decides Report's viaHub per request.
-func (h *Host) ReportHandler(basePath string, viaHub func(*http.Request) bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) { h.Report(w, r, basePath, viaHub(r)) }
+// ReportHandler serves Report for site.
+func (h *Host) ReportHandler(site Site) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { h.Report(w, r, site) }
 }
 
 // Status is the CSP section of the extensions status response.

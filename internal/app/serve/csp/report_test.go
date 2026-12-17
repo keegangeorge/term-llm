@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-var testScope = Scope{Hosts: []string{"host"}, Prefixes: []string{"/chat"}}
+var testScope = Scope{{Host: "host", Prefix: "/chat"}}
 
 func postReportFrom(r *Recorder, peer, contentType, body string) int {
 	req := httptest.NewRequest(http.MethodPost, ReportPath, strings.NewReader(body))
@@ -183,17 +183,94 @@ func TestHostReportScopesHubRequests(t *testing.T) {
 		req.Header.Set("Content-Type", "application/csp-report")
 		req.Header.Set("X-Forwarded-Host", "hub.example.com")
 		req.Header.Set("X-Term-LLM-Public-Prefix", "/node/n1")
-		h.Report(httptest.NewRecorder(), req, "/ui", viaHub)
+		h.Report(httptest.NewRecorder(), req, Site{BasePath: "/ui", ViaHub: func(*http.Request) bool { return viaHub }})
 	}
 	send(false, "https://hub.example.com/node/n1/") // client-supplied forwarding headers are ignored
 	if got := h.Status().Violations; len(got) != 0 {
 		t.Fatalf("unauthenticated X-Forwarded-Host honoured: %#v", got)
 	}
 	send(true, "https://hub.example.com/elsewhere/")
+	send(true, "https://hub.example.com/ui/") // the node's base path is not in scope on the Hub host
+	send(true, "http://node:8080/node/n1/")   // nor is the mount on the node's own host
 	send(true, "https://hub.example.com/node/n1/s/1")
 	send(true, "http://node:8080/ui/")
 	if got := h.Status().Violations; len(got) != 1 || got[0].Count != 2 {
 		t.Fatalf("hub-scoped violations = %#v", got)
+	}
+}
+
+func TestHostReportTrustsHubHeadersWithoutNodeToken(t *testing.T) {
+	h := NewHost(ModeReportOnly)
+	req := httptest.NewRequest(http.MethodPost, "http://node:8080"+ReportPath, strings.NewReader(legacy("https://hub.example.com/node/n1/", "img-src", "https://a.example.com", "")))
+	req.Header.Set("Content-Type", "application/csp-report")
+	req.Header.Set("X-Forwarded-Host", "hub.example.com")
+	req.Header.Set("X-Term-LLM-Public-Prefix", "/node/n1")
+	h.Report(httptest.NewRecorder(), req, Site{BasePath: "/ui", NoToken: true})
+	if got := h.Status().Violations; len(got) != 1 {
+		t.Fatalf("no-token node dropped a Hub report: %#v", got)
+	}
+}
+
+func TestHostReportAcceptsPublicURL(t *testing.T) {
+	// A reverse proxy forwarding with a loopback Host: the browser reports the
+	// public document URL.
+	h := NewHost(ModeReportOnly)
+	site := Site{BasePath: "/chat", PublicURL: "https://term.example.com/prefix/"}
+	for _, document := range []string{
+		"https://term.example.com/chat/",
+		"https://term.example.com/prefix/chat/",
+		"https://term.example.com/other/",
+		"https://elsewhere.example.com/chat/",
+	} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080"+ReportPath, strings.NewReader(legacy(document, "img-src", "https://a.example.com", "")))
+		req.Header.Set("Content-Type", "application/csp-report")
+		h.Report(httptest.NewRecorder(), req, site)
+	}
+	if got := h.Status().Violations; len(got) != 1 || got[0].Count != 2 {
+		t.Fatalf("public URL violations = %#v", got)
+	}
+}
+
+func TestRecorderChargesBatchReports(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	r := newRecorder(func() time.Time { return now })
+	var batch []string
+	for i := 0; i < maxReportsPerRequest; i++ {
+		batch = append(batch, fmt.Sprintf(`{"type":"csp-violation","url":"https://host/chat/","body":{"effectiveDirective":"img-src","blockedURL":"https://h%d.example.com/"}}`, i))
+	}
+	if code := postReport(r, "application/reports+json", "["+strings.Join(batch, ",")+"]"); code != http.StatusNoContent {
+		t.Fatalf("status = %d", code)
+	}
+	if got := len(r.Recent()); got != peerBurst {
+		t.Fatalf("batch recorded %d reports, want the peer burst %d", got, peerBurst)
+	}
+	if code := postReport(r, "application/csp-report", legacy("https://host/chat/", "img-src", "https://x.example.com", "")); code != http.StatusTooManyRequests {
+		t.Fatalf("batch did not spend the peer budget: status %d", code)
+	}
+}
+
+func TestRecorderGlobalCapDoesNotFillPeerTable(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	r := newRecorder(func() time.Time { return now })
+	for i := 0; i < maxPeers+10; i++ {
+		r.allow(fmt.Sprintf("peer-%d", i))
+	}
+	if got := len(r.peers); got != globalBurst {
+		t.Fatalf("peer table = %d entries, want only the %d admitted peers", got, globalBurst)
+	}
+}
+
+func TestBlockedOriginRejectsImplausibleHosts(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://API.example.com:8443/x":            "https://api.example.com:8443",
+		"wss://[::1]:9000/socket":                   "wss://[::1]:9000",
+		"https://" + strings.Repeat("a", 300) + "/": "other",
+		"https://a!b$c.example.com/":                "other",
+		"inline":                                    "inline",
+	} {
+		if got := blockedOrigin(raw); got != want {
+			t.Errorf("blockedOrigin(%.40q) = %q, want %q", raw, got, want)
+		}
 	}
 }
 

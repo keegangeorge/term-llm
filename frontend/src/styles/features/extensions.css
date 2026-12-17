@@ -187,6 +187,10 @@
   overflow-wrap: anywhere;
 }
 
+.extension-plan-facts .extension-new-permission {
+  color: var(--accent-amber);
+}
+
 .extension-changes,
 .extension-findings ul,
 .extension-review ul {

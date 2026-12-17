@@ -89,10 +89,15 @@ func (r *Recorder) Recent() []Violation {
 }
 
 // allow admits one report from peer against its own bucket and the global cap.
+// The global cap is checked first so a flood it rejects cannot fill the peer
+// table and lock out new clients.
 func (r *Recorder) allow(peer string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
+	if !r.global.refill(now, globalBurst, globalRefill) {
+		return false
+	}
 	b := r.peers[peer]
 	if b == nil {
 		if len(r.peers) >= maxPeers {
@@ -109,7 +114,7 @@ func (r *Recorder) allow(peer string) bool {
 		b = &bucket{tokens: peerBurst, refilled: now}
 		r.peers[peer] = b
 	}
-	if !b.refill(now, peerBurst, peerRefill) || !r.global.refill(now, globalBurst, globalRefill) {
+	if !b.refill(now, peerBurst, peerRefill) {
 		return false
 	}
 	b.tokens--
@@ -176,38 +181,57 @@ func (r *Recorder) serve(w http.ResponseWriter, req *http.Request, peer string, 
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	for _, v := range reports {
+	// Each stored report costs a token: a reports+json batch is charged like
+	// separate requests, and its excess is dropped.
+	for i, v := range reports {
+		if i > 0 && !r.allow(peer) {
+			break
+		}
 		r.Record(v)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// Scope lists the documents a report may describe: one of Hosts (compared
-// case-insensitively, ignoring default ports) with a path below one of
-// Prefixes ("" allows any path). This filters forged or misdirected reports
-// that a non-browser client could send; it is not authentication.
-type Scope struct {
-	Hosts    []string
-	Prefixes []string
+// ScopeRule admits documents on Host (compared case-insensitively, ignoring
+// default ports) with a path below Prefix ("" allows any path).
+type ScopeRule struct {
+	Host   string
+	Prefix string
 }
 
+// Scope lists the documents a report may describe. This filters forged or
+// misdirected reports that a non-browser client could send; it is not
+// authentication.
+type Scope []ScopeRule
+
 func (s Scope) hostAllowed(host string) bool {
+	_, ok := s.rulesFor(host)
+	return ok
+}
+
+// rulesFor returns the prefixes allowed on host.
+func (s Scope) rulesFor(host string) ([]string, bool) {
 	host = canonicalHost(host)
-	for _, h := range s.Hosts {
-		if h != "" && canonicalHost(h) == host {
-			return true
+	if host == "" {
+		return nil, false
+	}
+	var prefixes []string
+	for _, rule := range s {
+		if canonicalHost(rule.Host) == host {
+			prefixes = append(prefixes, rule.Prefix)
 		}
 	}
-	return false
+	return prefixes, prefixes != nil
 }
 
 // document requires an http(s) document URL in scope.
 func (s Scope) document(raw string) bool {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || !s.hostAllowed(u.Host) {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	for _, prefix := range s.Prefixes {
+	prefixes, _ := s.rulesFor(u.Host)
+	for _, prefix := range prefixes {
 		prefix = strings.TrimRight(prefix, "/")
 		if prefix == "" || u.Path == prefix || strings.HasPrefix(u.Path, prefix+"/") {
 			return true
@@ -304,6 +328,9 @@ func parseReports(contentType string, body []byte, scope Scope) ([]Violation, bo
 var (
 	directivePattern = regexp.MustCompile(`^[a-z-]{1,40}$`)
 	keywordPattern   = regexp.MustCompile(`^[a-z-]{1,32}$`)
+	// originHostPattern accepts a DNS name, IPv4 or bracketed IPv6 literal
+	// with an optional port, bounded like a DNS name.
+	originHostPattern = regexp.MustCompile(`^(?:[a-z0-9_.-]{1,253}|\[[0-9a-f:.]{2,45}\])(?::[0-9]{1,5})?$`)
 	// Extension assets are served at <base>/extensions/<generation>/<id>/…,
 	// possibly below a Hub node mount.
 	extensionAssetPattern = regexp.MustCompile(`/extensions/[a-z0-9]{1,40}/([a-z0-9][a-z0-9-]{0,63})/`)
@@ -332,13 +359,17 @@ func normalize(directive, blocked, source, disposition string) (Violation, bool)
 }
 
 // blockedOrigin reduces a blocked URL to its origin, or keeps a CSP keyword
-// such as "inline", "eval", "data" or "blob".
+// such as "inline", "eval", "data" or "blob". Reports are unauthenticated, so
+// an origin whose host is not a plausible DNS name or IP literal becomes "other".
 func blockedOrigin(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if u, err := url.Parse(raw); err == nil && u.Host != "" {
 		switch scheme := strings.ToLower(u.Scheme); scheme {
 		case "http", "https", "ws", "wss":
-			return scheme + "://" + strings.ToLower(u.Host)
+			if host := strings.ToLower(u.Host); originHostPattern.MatchString(host) {
+				return scheme + "://" + host
+			}
+			return "other"
 		}
 	}
 	keyword := strings.ToLower(raw)
