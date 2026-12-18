@@ -47,6 +47,9 @@ type GitHubFetcher struct {
 	HTTP    *http.Client
 	BaseURL string
 	Token   string
+	// RawBaseURL serves raw files for catalog listings. Empty skips reading
+	// listing manifests.
+	RawBaseURL string
 }
 
 func NewGitHubFetcher() (*GitHubFetcher, error) {
@@ -58,7 +61,11 @@ func NewGitHubFetcher() (*GitHubFetcher, error) {
 	if token != "" && !secureEndpoint(base) {
 		return nil, fmt.Errorf("refusing to send GITHUB_TOKEN to %s over plain HTTP; use https or unset GITHUB_TOKEN", base)
 	}
-	return &GitHubFetcher{HTTP: &http.Client{Timeout: 10 * time.Minute}, BaseURL: base, Token: token}, nil
+	f := &GitHubFetcher{HTTP: &http.Client{Timeout: 10 * time.Minute}, BaseURL: base, Token: token}
+	if base == githubAPIBase {
+		f.RawBaseURL = githubRawBase
+	}
+	return f, nil
 }
 
 // secureEndpoint allows HTTPS anywhere and plain HTTP only to loopback.

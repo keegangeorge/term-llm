@@ -1,5 +1,9 @@
 import type { APIClient } from './client';
-import type { ExtensionPlan, ExtensionStatus } from '../stores/extension-runtime';
+import type {
+  ExtensionBrowseResult,
+  ExtensionPlan,
+  ExtensionStatus,
+} from '../stores/extension-runtime';
 
 const post = <T>(api: APIClient, path: string, body: unknown) =>
   api.json<T>(path, { method: 'POST', body: JSON.stringify(body) });
@@ -24,6 +28,8 @@ export const extensionInstallEndpoints = (api: APIClient) => ({
     post<{ ok: boolean }>(api, '/admin/extensions/install/discard', { plan_id: planID }),
   rollback: (id: string) => post<ExtensionStatus>(api, '/admin/extensions/rollback', { id }),
   remove: (id: string) => post<ExtensionStatus>(api, '/admin/extensions/remove', { id }),
+  browse: (query: string, refresh = false) =>
+    post<ExtensionBrowseResult>(api, '/admin/extensions/browse', { query, refresh }),
 });
 
 export type ExtensionInstallEndpoints = ReturnType<typeof extensionInstallEndpoints>;

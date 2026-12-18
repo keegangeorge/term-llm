@@ -20,6 +20,7 @@ import {
 } from './ExtensionInstall';
 import type { ExtensionPlan } from '../stores/extension-runtime';
 import { extensionInstallEndpoints } from '../api/extension-install';
+import { ExtensionBrowse } from './ExtensionBrowse';
 
 function doneNotice(plan: ExtensionPlan) {
   const what = plan.current_commit
@@ -245,6 +246,14 @@ export function ExtensionSettings() {
             ) : (
               <ExtensionInstallForm disabled={busy} onPreview={preview} />
             )}
+            {/* Stays mounted under a preview so results and the query survive it. */}
+            <ExtensionBrowse
+              hidden={!!plan}
+              endpoints={install}
+              installedSources={Object.values(status.installed || {}).map((i) => i.source)}
+              disabled={busy}
+              onInstall={(source) => void preview(source, '')}
+            />
             {controlled && (
               <p class="extension-caption">
                 {status.disabled ? 'Disabled by boot flag.' : 'Controlled by boot flags.'}

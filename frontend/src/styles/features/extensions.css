@@ -298,3 +298,55 @@
 .extension-review > p:not(.extension-caption) {
   font-size: 0.8rem;
 }
+
+.extension-browse {
+  margin: 0.6rem 0 0.75rem;
+}
+
+.extension-browse > summary {
+  cursor: pointer;
+  margin-bottom: 0.5rem;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.extension-browse .extension-caption {
+  margin-top: 0.5rem;
+}
+
+.extension-browse-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.6rem 0;
+}
+
+.extension-listing-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.extension-listing a {
+  color: var(--link);
+}
+
+.extension-listing-installed {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.extension-origin {
+  display: inline-block;
+  margin-left: 0.3rem;
+  padding: 0 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  vertical-align: 1px;
+}
+
+.extension-origin.is-official {
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+}

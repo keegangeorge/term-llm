@@ -70,6 +70,16 @@ The list shows each installed extension's source and commit, with **Check for up
 
 These are ordinary signed-in API calls, so enabled JavaScript, which runs as you, can also install and enable more code without asking. Enable only JavaScript you trust.
 
+### Browse
+
+**Settings → Extensions → Browse extensions** lists public GitHub repositories tagged with the `term-llm-extension` topic, most starred first, skipping forks and archived repositories. The server runs the search, so nothing is sent to GitHub until you open Browse. Searches match names, descriptions and READMEs. Each result shows the title and description from its root `extension.yaml`, whether it is CSS only, runs JavaScript or uses server-side SQL, its stars and license, and an **Official** or **Community** badge.
+
+Listed extensions aren't vetted. **Official** only means the repository belongs to the `term-llm` organization, and the preview verifies even that. **Install** opens the same preview, checks and approvals as Install from GitHub. Repositories without a valid `extension.yaml` at the root are listed without an Install button; install them by path with Install from GitHub.
+
+Results are cached for 30 minutes per search. **Refresh** searches again, at most once a minute per search. Without `GITHUB_TOKEN`, GitHub allows about 10 searches a minute; when it refuses, Browse says so and you can retry later. With a custom `GITHUB_API_URL`, manifests aren't read, so results show no labels, but Install still works.
+
+To list your own extension, put `extension.yaml` at the root of a public repository and add the `term-llm-extension` topic in the repository's **About** settings.
+
 ## Directory and manifest
 
 Default: `$XDG_CONFIG_HOME/term-llm/extensions` (normally `~/.config/term-llm/extensions`).

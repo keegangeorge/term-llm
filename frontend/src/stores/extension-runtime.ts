@@ -73,6 +73,35 @@ export interface ExtensionConcern {
   what: string;
 }
 
+/** A GitHub repository tagged term-llm-extension, from Browse. Untrusted text. */
+export interface ExtensionListing {
+  source: string;
+  url: string;
+  description?: string;
+  stars: number;
+  license?: string;
+  /** Owner-name label only; install verifies it. */
+  official: boolean;
+  manifest?: {
+    title: string;
+    description?: string;
+    css?: boolean;
+    js?: boolean;
+    icons?: boolean;
+    database?: boolean;
+  };
+  manifest_error?: string;
+  /** False when extension.yaml wasn't read, e.g. with a custom GitHub API URL. */
+  manifest_checked: boolean;
+}
+
+export interface ExtensionBrowseResult {
+  query: string;
+  topic: string;
+  listings: ExtensionListing[];
+  fetched_at: string;
+}
+
 /** A downloaded, checked install or update waiting for approval. */
 export interface ExtensionPlan {
   plan_id?: string;

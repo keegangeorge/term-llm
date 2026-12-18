@@ -26,6 +26,7 @@ func (s *Service) Register(mux *http.ServeMux, auth, cors Middleware) {
 	mux.HandleFunc("/admin/extensions/install/discard", m.auth(m.cors(s.handleDiscard)))
 	mux.HandleFunc("/admin/extensions/rollback", m.auth(m.cors(s.handleChange(s.Rollback))))
 	mux.HandleFunc("/admin/extensions/remove", m.auth(m.cors(s.handleChange(s.Remove))))
+	mux.HandleFunc("/admin/extensions/browse", m.auth(m.cors(s.handleBrowse)))
 }
 
 // request checks the method and content type and decodes body.

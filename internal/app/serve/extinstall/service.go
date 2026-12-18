@@ -38,8 +38,11 @@ type Service struct {
 	Host  Host
 	Store Store
 	// Fetcher and Reviewer override GitHub and the AI review in tests.
-	Fetcher   extensions.Fetcher
-	Reviewer  appext.Reviewer
+	Fetcher  extensions.Fetcher
+	Reviewer appext.Reviewer
+	// Catalog overrides the GitHub catalog search in tests.
+	Catalog   extensions.Catalog
+	catalog   catalogCache
 	slots     chan struct{}
 	slotsOnce sync.Once
 }
