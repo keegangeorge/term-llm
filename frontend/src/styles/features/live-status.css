@@ -139,8 +139,33 @@
 }
 
 .live-video-status {
-  flex: 1 0 auto;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
   color: var(--text-muted);
+}
+
+.live-video-status:has(small) {
+  flex-basis: 100%;
+}
+
+.live-video-sampling {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  flex-basis: 100%;
+}
+
+.live-video-controls small {
+  display: block;
+  flex-basis: 100%;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+}
+
+.live-video-sampling .btn {
+  min-width: 0;
+  flex: 1;
+  padding-inline: 0.3rem;
 }
 
 .live-status-photo,

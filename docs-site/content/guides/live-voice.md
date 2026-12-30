@@ -26,7 +26,11 @@ The default `chatgpt` provider uses the [shared OAuth store](/reference/configur
 
 ## Camera and screen sharing
 
-Video is off by default. To allow it on the public OpenAI API, select `gpt-live-1.2` explicitly:
+Both options are off by default. The browser asks for camera or screen access only when you choose to share.
+
+### Stream video to OpenAI
+
+For the public OpenAI API, select `gpt-live-1.2` explicitly:
 
 ```yaml
 live:
@@ -42,11 +46,31 @@ Start Live as usual. Choose **Share camera** to open a preview and send video to
 
 **Stop sharing** releases the video source without ending the call. It does not erase what the model has already seen. Switching chats stops sharing. Hiding the tab stops camera capture; screen sharing can continue while you work in another tab.
 
-`GET /v1/capabilities` returns `live.video: true` only when Live is ready, the node allows video and the provider is `openai:gpt-live-1.2`. The browser also needs H.264 and an accepted video sender. A missing or false flag means audio only. If the call fails to start, choose **Retry voice only** to skip video negotiation. The `chatgpt` OAuth provider stays audio only even if it accepts a video track.
+`GET /v1/capabilities` returns `live.video: true` only when Live is ready, the node allows video and the provider is `openai:gpt-live-1.2`. The browser also needs H.264 and an accepted video sender. A missing or false flag means no video track. If the call fails to start, choose **Retry voice only** to skip video negotiation. Workspace agents do not receive this stream.
 
-For audio-only calls, **Attach photo** opens the chat's camera or file picker when attachments are allowed. Review the photo in the composer and send it as a regular message to an image-capable agent. The chat's usual attachment storage rules apply. This does not give the voice model a live view.
+### Send snapshots to the workspace agent
 
-Neither the workspace agent nor a client handling `delegation_mode: client` automatically receives camera or screen frames. A delegated request can still include a text description of what the voice model sees.
+On a ChatGPT OAuth voice call, an image-capable chat model can answer questions about the camera or screen without a native video stream. Enable snapshots on the node running the call:
+
+```yaml
+live:
+  enabled: true
+  provider: chatgpt
+  video:
+    frames: true
+```
+
+Start the call in a chat using `claude-bin`, `agy-bin` or `chatgpt` with an image-capable model. Check the recipient shown in Live before sharing. The voice model hears the question and delegates it to the workspace agent, which receives the images and returns an answer for the voice model to read. The agent's provider and usage limits apply. If the voice model doesn't recognize a visual question, no snapshots are sent.
+
+- **On demand** takes one snapshot for the question.
+- **Smart** (default) keeps up to three different views, including the current one.
+- **Continuous** keeps up to three recent snapshots even when the scene hasn't changed.
+
+Smart and Continuous sample locally every 1, 2 (default) or 5 seconds. Neither sends a background stream. Only a delegated visual question during sharing requests images. The browser discards samples older than 12 seconds. Each upload contains at most three JPEGs, each up to 960 pixels on the longer side and 256 KiB.
+
+Stop sharing to clear the local buffer. Switching chats or changing the model through Live disarms snapshots until the next call. Images are not saved as term-llm chat attachments or replayed on later turns. The answer can remain in chat. Stopping does not undo a submission or change the provider's retention policy. Linked devices and client-owned delegations don't support snapshot handoff.
+
+When neither option is available, **Attach photo** opens the chat's camera or file picker if attachments are allowed. Review the photo in the composer and send it as a regular message. Normal attachment storage rules apply.
 
 ## Who owns what
 

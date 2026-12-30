@@ -167,7 +167,7 @@ func TestLiveVideoNegotiation(t *testing.T) {
 				cfg.Video.Enabled = enabled
 				want := enabled && tc.want
 				if tc.provider != "gemini" {
-					problem := liveOfferProblem(*cfg, "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n")
+					problem := live.OfferProblem(*cfg, "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n")
 					if (problem == "") != want {
 						t.Fatalf("opt-in %t: unexpected video offer decision %q", enabled, problem)
 					}

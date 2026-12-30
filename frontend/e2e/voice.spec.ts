@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 test('records, transcribes, and leaves voice text in the draft', async ({ page }) => {
   await page.addInitScript(() => {
@@ -54,7 +54,7 @@ test('records, transcribes, and leaves voice text in the draft', async ({ page }
   await expect(voiceButton).toBeEnabled();
 });
 
-test('Live camera sharing is opt-in and stops without ending voice', async ({ page }) => {
+async function cameraFixture(page: Page, sampled = false) {
   await page.addInitScript(() => {
     const tracks: MediaStreamTrack[] = [];
     Object.assign(window, { liveTracks: tracks });
@@ -87,7 +87,7 @@ test('Live camera sharing is opt-in and stops without ending voice', async ({ pa
     class Peer {
       iceGatheringState = 'complete';
       createDataChannel() {
-        return Object.assign(new EventTarget(), { close() {} });
+        return Object.assign(new EventTarget(), { readyState: 'open', send() {}, close() {} });
       }
       addTrack() {}
       addTransceiver() {
@@ -107,16 +107,37 @@ test('Live camera sharing is opt-in and stops without ending voice', async ({ pa
   );
   await page.route('**/v1/capabilities', (route) =>
     route.fulfill({
-      json: { live: { enabled: true, provider: 'openai', video: true } },
+      json: { live: { enabled: true, provider: sampled ? 'chatgpt' : 'openai', video: !sampled } },
     }),
   );
   await page.route('**/v1/live/sessions', (route) =>
-    route.fulfill({ json: { live_id: 'call', session_id: 'chat', sdp: 'answer' } }),
+    route.fulfill({
+      json: {
+        live_id: 'call',
+        session_id: 'chat',
+        sdp: 'answer',
+        ...(sampled && route.request().postDataJSON().frame_handover
+          ? { frame_target: 'claude-bin:opus' }
+          : {}),
+      },
+    }),
   );
+  let question = false;
+  const uploads: string[][] = [];
+  await page.route('**/v1/live/sessions/call/frames', (route) => {
+    uploads.push(route.request().postDataJSON().frames);
+    return route.fulfill({ status: 204 });
+  });
   await page.route('**/v1/live/sessions/call/events*', (route) =>
     route.fulfill({
       contentType: 'text/event-stream',
-      body: 'id: 1\nevent: live.started\ndata: {}\n\n',
+      body:
+        'id: 1\nevent: live.started\ndata: {}\n\n' +
+        (question
+          ? 'id: 2\nevent: live.delegation\ndata: {"session_id":"chat","delegation_id":"turn","state":"queued"}\n\n' +
+            'id: 3\nevent: live.frames_requested\ndata: {"session_id":"chat","delegation_id":"turn","request_id":"token","frame_target":"claude-bin:opus"}\n\n' +
+            'id: 4\nevent: live.delegation\ndata: {"session_id":"chat","delegation_id":"turn","state":"done"}\n\n'
+          : ''),
     }),
   );
   await page.route('**/v1/live/sessions/call', (route) =>
@@ -135,6 +156,21 @@ test('Live camera sharing is opt-in and stops without ending voice', async ({ pa
   const share = live.getByRole('button', { name: 'Share camera' });
   const preview = live.getByLabel('Camera preview');
 
+  return {
+    start,
+    live,
+    share,
+    preview,
+    tracks,
+    uploads,
+    ask: () => {
+      question = true;
+    },
+  };
+}
+
+test('Live camera sharing is opt-in and stops without ending voice', async ({ page }) => {
+  const { start, live, share, preview, tracks } = await cameraFixture(page);
   await start.click();
   await expect(share).toBeVisible();
   expect(await tracks()).toEqual(['audio:live']);
@@ -153,4 +189,29 @@ test('Live camera sharing is opt-in and stops without ending voice', async ({ pa
   await expect(live).toBeHidden();
   await expect(start).toBeVisible();
   expect(await tracks()).toEqual(['audio:ended', 'video:ended']);
+});
+
+test('ChatGPT Live sends local snapshots only on visual delegations', async ({ page }) => {
+  const { start, live, share, preview, tracks, uploads, ask } = await cameraFixture(page, true);
+  await start.click();
+  await expect(live).toContainText('Share snapshots with claude-bin:opus');
+  const mode = live.getByLabel('Snapshot mode');
+  const interval = live.getByLabel('Local sampling interval');
+  await expect(mode).toHaveValue('smart');
+  await expect(interval).toHaveValue('2');
+  await mode.selectOption('continuous');
+  await interval.selectOption('1');
+  await mode.selectOption('demand');
+  await expect(interval).toBeHidden();
+  await mode.selectOption('smart');
+  await share.click();
+  await expect(preview).toHaveJSProperty('videoWidth', 640);
+  expect(uploads).toHaveLength(0);
+  ask();
+  await expect(live).toContainText('Sent 1 snapshot');
+  expect(uploads).toHaveLength(1);
+  expect(uploads[0][0]).toMatch(/^\/9j\//);
+  await live.getByRole('button', { name: 'Stop sharing' }).click();
+  expect(await tracks()).toEqual(['audio:live', 'video:ended']);
+  await live.getByRole('button', { name: 'End call' }).click();
 });

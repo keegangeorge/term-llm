@@ -36,6 +36,7 @@ export interface LiveStartResponse {
   audio_capability?: string;
   diagnostics?: boolean;
   audio_handover?: boolean;
+  frame_target?: string;
 }
 
 export interface LiveStopResponse {
@@ -424,6 +425,8 @@ export class LiveCall {
     if (!this.current(generation)) return null;
     if (transceiver?.currentDirection === 'sendonly')
       this.video = new LiveVideo(transceiver.sender, channel);
+    else if (!video && started.frame_target && started.session_id === sessionId)
+      this.video = new LiveVideo(started.frame_target, channel);
     this.connected(started, sessionId, generation);
     return started;
   }

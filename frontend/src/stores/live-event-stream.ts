@@ -49,6 +49,7 @@ export async function followLiveEvents(params: {
   const { endpoints, liveId, call, signal, store, tools, current, onEvent, onEnd } = params;
   const { lastError } = store;
   const active = new Map<string, LiveDelegation>();
+  const captures = new Map<string, AbortSignal>();
   const handledRequests = new Set<string>();
   const aborts = new Set<AbortController>();
   const cancelUploads = () => {
@@ -90,7 +91,34 @@ export async function followLiveEvents(params: {
             await onEnd();
             return;
           }
-          if (message.event === 'live.audio_handover_requested') {
+          if (message.event === 'live.frames_requested') {
+            const { request_id, session_id, delegation_id, frame_target } = data;
+            const video = call.video;
+            if (
+              !request_id ||
+              !delegation_id ||
+              !session_id ||
+              session_id !== store.sessionId.peek() ||
+              !frame_target ||
+              frame_target !== video?.frameTarget
+            )
+              continue;
+            const capture = captures.get(delegation_id);
+            captures.delete(delegation_id);
+            if (capture && !capture.aborted) {
+              void video.sendFrames(capture, (frames) =>
+                endpoints.liveFrames(
+                  liveId,
+                  { request_id, session_id, delegation_id, frames },
+                  capture,
+                ),
+              );
+            } else {
+              void endpoints
+                .liveFrames(liveId, { request_id, session_id, delegation_id, frames: [] }, signal)
+                .catch(() => {});
+            }
+          } else if (message.event === 'live.audio_handover_requested') {
             void fulfillLiveAudioHandover({
               endpoints,
               liveId,
@@ -108,11 +136,18 @@ export async function followLiveEvents(params: {
           } else {
             // Adopt a restored binding before pinning any microphone segment.
             onEvent(message.event, data);
-            if (message.event === 'live.delegation') updateDelegations(store, call, active, data);
+            if (message.event === 'live.delegation') {
+              updateDelegations(store, call, active, data);
+              const id = data.delegation_id;
+              if (id && data.state === 'queued' && call.video?.captureSignal)
+                captures.set(id, call.video.captureSignal);
+              if (id && !active.has(id)) captures.delete(id);
+            }
           }
         }
       } catch (error) {
         if (!current() || signal.aborted || abortError(error)) return;
+        call.video?.stop();
         lastError.value = 'Live updates disconnected. Reconnecting…';
       }
       if (!current() || signal.aborted) return;

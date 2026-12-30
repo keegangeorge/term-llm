@@ -7,6 +7,34 @@ import (
 	"github.com/term-llm/term-llm/internal/config"
 )
 
+// SDPLimitBytes bounds one Live offer before signaling.
+const SDPLimitBytes = 64 << 10
+
+// OfferProblem validates the SDP offer for the selected provider and
+// returns the client-facing rejection, or "" when the offer is acceptable.
+// Gemini uses server-proxied PCM and therefore has no SDP to check.
+func OfferProblem(cfg config.LiveConfig, offer string) string {
+	if strings.TrimSpace(cfg.Provider) == config.LiveProviderGemini {
+		return ""
+	}
+	if strings.TrimSpace(offer) == "" {
+		return "sdp is required"
+	}
+	if len(offer) > SDPLimitBytes {
+		return "sdp offer is too large"
+	}
+	for line := range strings.Lines(offer) {
+		if strings.HasPrefix(strings.TrimSpace(line), "m=video ") && !ConfigCapabilities(cfg).Video {
+			return "video is not enabled for this live provider and model"
+		}
+	}
+	return ""
+}
+
+// FrameContext instructs the voice model to request images only for visual questions.
+const FrameContext = `
+The voice channel is audio only. The caller can share local camera or screen snapshots with the workspace agent. Sharing updates are silent context, not requests. Only while sharing is active, when the caller asks about the view, delegate their question verbatim with the literal prefix [view] (for example: [view] What am I holding?). This prefix requests current images from the browser. Never use it for other work or call controls. Wait for the agent's answer; do not guess what is visible.`
+
 // Capabilities is a credential-free snapshot of the configured live voice
 // transport. Hosts can expose it directly as JSON.
 type Capabilities struct {

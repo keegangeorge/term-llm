@@ -769,6 +769,7 @@ type LiveConfig struct {
 
 // LiveVideoConfig opts eligible WebRTC calls into video negotiation.
 type LiveVideoConfig struct {
+	Frames  bool `mapstructure:"frames" yaml:"frames"`
 	Enabled bool `mapstructure:"enabled" yaml:"enabled"`
 }
 

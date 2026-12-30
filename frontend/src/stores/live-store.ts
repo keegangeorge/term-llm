@@ -57,6 +57,7 @@ export interface LiveEventData {
   reasoning_mode?: string;
   title?: string;
   request_id?: string;
+  frame_target?: string;
   deadline_ms?: number;
   calls?: unknown;
 }
@@ -255,7 +256,10 @@ export class LiveStore {
     }
     this.videoEnabled.value =
       capability?.video === true && nextTransport === 'webrtc' && capability.provider === 'openai';
-    if (!this.videoEnabled.peek()) {
+    if (
+      !this.videoEnabled.peek() &&
+      !(capability?.provider === 'chatgpt' && this.call?.video?.frameTarget)
+    ) {
       this.call?.video?.stop();
       this.video.value = undefined;
     }
@@ -394,9 +398,16 @@ export class LiveStore {
     if (snapshot.error) this.lastError.value = snapshot.error;
   }
 
+  releaseView(): void {
+    const video = this.video.peek();
+    video?.stop();
+    if (video?.frameTarget) this.video.value = undefined;
+  }
+
   private applyEvent(event: string, data: LiveEventData): void {
     if (event === 'live.started') {
-      if (this.videoEnabled.peek()) this.video.value = this.call?.video;
+      if (this.videoEnabled.peek() || this.call?.video?.frameTarget)
+        this.video.value = this.call?.video;
       this.adoptBindingHint(data.session_id);
       this.phase.value = 'listening';
       return;
@@ -408,7 +419,7 @@ export class LiveStore {
       if (!sessionId) return;
       const previousSessionId = this.sessionId.peek();
       if (previousSessionId && previousSessionId !== sessionId) {
-        this.video.peek()?.stop();
+        this.releaseView();
         this.call?.clearHandoverSession?.(previousSessionId);
       }
       const sessionNumber = Number(data.session_number) || 0;
@@ -421,8 +432,10 @@ export class LiveStore {
     }
     if (event === 'live.model_changed') {
       const { session_id: id, provider, model, effort } = data;
-      if (id && id === this.sessionId.peek() && provider && model)
+      if (id && id === this.sessionId.peek() && provider && model) {
+        if (this.video.peek()?.frameTarget) this.releaseView();
         this.onModelChanged?.(id, provider, model, effort || '', data.reasoning_mode || '');
+      }
       return;
     }
     if (event === 'live.transcript') {
@@ -488,7 +501,7 @@ export class LiveStore {
     const previous = this.sessionId.peek();
     if (!next || next === previous) return;
     if (previous) {
-      this.video.peek()?.stop();
+      this.releaseView();
       this.call?.clearHandoverSession?.(previous);
     }
     this.sessionId.value = next;
