@@ -1,9 +1,31 @@
-import type { LiveCallTools } from './live-call-tools';
+import { LiveCallTools } from './live-call-tools';
+import type { LiveCall, LiveTransport } from '../platform/live';
 import { decodeSSE } from '../api/client';
 import type { Endpoints } from '../api/endpoints';
 import { delay } from './live-delay';
 import { fulfillLiveAudioHandover } from './live-handover-runner';
 import type { LiveCallHandle, LiveEventData, LiveDelegation, LiveStore } from './live-store';
+
+export { LiveCallTools };
+
+// Keep the endpoint adapters in the lazy call chunk, not the startup bundle.
+export function createLiveCall(
+  Call: typeof LiveCall,
+  endpoints: Endpoints,
+  transport: LiveTransport,
+  tools: LiveCallTools | null,
+): LiveCall {
+  return new Call(
+    (sdp, sessionId, audioTransport, audioHandover) => {
+      const clientTools = tools?.startTools(sessionId);
+      return audioHandover
+        ? endpoints.liveStart(sdp, sessionId, audioTransport, clientTools, true)
+        : endpoints.liveStart(sdp, sessionId, audioTransport, clientTools);
+    },
+    endpoints.liveStop,
+    { transport, openPCMOutput: endpoints.liveAudioOutput, sendPCMInput: endpoints.liveAudioInput },
+  );
+}
 
 function abortError(error: unknown): boolean {
   return error instanceof DOMException

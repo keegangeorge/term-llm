@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Endpoints } from '../api/endpoints';
 import type { LiveSnapshot, LiveStartResponse } from '../platform/live';
+import type { LiveVideo } from '../platform/live-video';
 import { LiveStore, type LiveSessionChange } from './live-store';
 
 class FakeLiveCall {
+  video?: LiveVideo;
   snapshot: LiveSnapshot = {
     phase: 'idle',
     capability: { supported: true, reason: '' },
@@ -486,6 +488,37 @@ describe('LiveStore', () => {
     expect(endpoints.liveEvents).toHaveBeenNthCalledWith(2, 'live_one', 7, expect.any(AbortSignal));
     await vi.waitFor(() => expect(store.phase.value).toBe('ended'));
     expect(store.recentTurns.value).toEqual([{ role: 'user', text: 'remember this' }]);
+    store.dispose();
+  });
+
+  it('omits the video offer on voice-only retry and unsupported providers', async () => {
+    const { store, call } = setup();
+    const start = vi.spyOn(call, 'start');
+    store.applyCapability({ enabled: true, video: true, provider: 'openai' });
+    await store.start(true);
+    expect(start).toHaveBeenLastCalledWith('session-one');
+    await store.stop();
+    store.applyCapability({ enabled: true, video: true, provider: 'chatgpt' });
+    await store.start();
+    expect(start).toHaveBeenLastCalledWith('session-one');
+    store.dispose();
+  });
+
+  it('waits for provider startup and stops sharing on session changes', async () => {
+    const { store, call, events } = setup();
+    store.applyCapability({ enabled: true, transport: 'webrtc', provider: 'openai', video: true });
+    const start = vi.spyOn(call, 'start');
+    call.video = { stop: vi.fn() } as unknown as LiveVideo;
+    await store.start();
+    expect(start).toHaveBeenCalledWith('session-one', true);
+    expect(store.video.value).toBeUndefined();
+    events.push(1, 'live.started', { session_id: 'session-one' });
+    await vi.waitFor(() => expect(store.video.value).toBe(call.video));
+    events.push(2, 'live.session_changed', { session_id: 'session-two' });
+    await vi.waitFor(() => expect(call.video?.stop).toHaveBeenCalledOnce());
+    expect(call.stop).not.toHaveBeenCalled();
+    store.applyCapability({ enabled: true, provider: 'openai' });
+    expect(store.video.value).toBeUndefined();
     store.dispose();
   });
 

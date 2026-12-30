@@ -22,7 +22,7 @@ func (s *serveServer) decodeLiveStart(w http.ResponseWriter, r *http.Request) (l
 	}
 	// Do not trim SDP: the offer is forwarded byte for byte, including CRLF.
 	// Gemini uses server-proxied PCM and therefore has no SDP.
-	if problem := liveOfferProblem(s.liveConfig().Provider, request.SDP); problem != "" {
+	if problem := liveOfferProblem(s.liveConfig(), request.SDP); problem != "" {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", problem)
 		return request, false
 	}

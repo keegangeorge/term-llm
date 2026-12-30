@@ -24,6 +24,30 @@ Click **Live** in the empty composer and allow microphone access. During a reply
 
 The default `chatgpt` provider uses the [shared OAuth store](/reference/configuration/#native-oauth-credential-directory), not a Codex executable.
 
+## Camera and screen sharing
+
+Video is off by default. To allow it on the public OpenAI API, select `gpt-live-1.2` explicitly:
+
+```yaml
+live:
+  enabled: true
+  provider: openai
+  openai:
+    model: gpt-live-1.2
+  video:
+    enabled: true
+```
+
+Start Live as usual. Choose **Share camera** to open a preview and send video to OpenAI, or **Share screen** to pick a display, window or tab on supported browsers. The browser sends one video track directly to OpenAI over WebRTC. Screen audio is not shared. API video usage may cost more than audio alone.
+
+**Stop sharing** releases the video source without ending the call. It does not erase what the model has already seen. Switching chats stops sharing. Hiding the tab stops camera capture; screen sharing can continue while you work in another tab.
+
+`GET /v1/capabilities` returns `live.video: true` only when Live is ready, the node allows video and the provider is `openai:gpt-live-1.2`. The browser also needs H.264 and an accepted video sender. A missing or false flag means audio only. If the call fails to start, choose **Retry voice only** to skip video negotiation. The `chatgpt` OAuth provider stays audio only even if it accepts a video track.
+
+For audio-only calls, **Attach photo** opens the chat's camera or file picker when attachments are allowed. Review the photo in the composer and send it as a regular message to an image-capable agent. The chat's usual attachment storage rules apply. This does not give the voice model a live view.
+
+Neither the workspace agent nor a client handling `delegation_mode: client` automatically receives camera or screen frames. A delegated request can still include a text description of what the voice model sees.
+
 ## Who owns what
 
 ChatGPT and OpenAI stream call audio directly over WebRTC. Gemini routes PCM through the server. Both transports load on demand.

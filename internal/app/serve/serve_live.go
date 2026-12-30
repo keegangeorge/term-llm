@@ -125,6 +125,7 @@ func (s *serveServer) liveCapability(ctx context.Context) map[string]any {
 	return map[string]any{
 		"enabled": enabled, "provider": capabilities.Provider, "model": capabilities.Model,
 		"transport": transport, "version": 3,
+		"video":            enabled && capabilities.Video,
 		"delegation_modes": []string{liveDelegationModeServer, liveDelegationModeClient},
 	}
 }
@@ -191,12 +192,11 @@ func liveDiagnosticNumber(value, maximum float64) bool {
 	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && value <= maximum
 }
 
-// handleLiveSessions starts a live voice call bound to a chat session.
 // liveOfferProblem validates the SDP offer for the selected provider and
 // returns the client-facing rejection, or "" when the offer is acceptable.
 // Gemini uses server-proxied PCM and therefore has no SDP to check.
-func liveOfferProblem(provider, offer string) string {
-	if strings.TrimSpace(provider) == config.LiveProviderGemini {
+func liveOfferProblem(cfg config.LiveConfig, offer string) string {
+	if strings.TrimSpace(cfg.Provider) == config.LiveProviderGemini {
 		return ""
 	}
 	if strings.TrimSpace(offer) == "" {
@@ -205,9 +205,15 @@ func liveOfferProblem(provider, offer string) string {
 	if len(offer) > liveSDPLimitBytes {
 		return "sdp offer is too large"
 	}
+	for line := range strings.Lines(offer) {
+		if strings.HasPrefix(strings.TrimSpace(line), "m=video ") && !live.ConfigCapabilities(cfg).Video {
+			return "video is not enabled for this live provider and model"
+		}
+	}
 	return ""
 }
 
+// handleLiveSessions starts a live voice call bound to a chat session.
 func (s *serveServer) handleLiveSessions(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
