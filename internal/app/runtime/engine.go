@@ -70,6 +70,7 @@ func NewReadURLToolForConfig(cfg *config.Config) *llm.ReadURLTool {
 func NewEngine(provider core.Provider, cfg *config.Config) *engine.Engine {
 	e := engine.NewEngine(provider, DefaultToolRegistry(cfg))
 	e.SetMaxToolOutputChars(cfg.Tools.MaxToolOutputChars)
+	e.SetRefusalHandover(NewRefusalHandover(cfg))
 	keepalive := cfg.PromptCacheKeepalivePolicy()
 	e.SetCacheKeepalive(func(provider string) cachewarm.Settings { return cachewarm.Settings(keepalive(provider)) })
 	if cfg.StallGuardEnabled() {

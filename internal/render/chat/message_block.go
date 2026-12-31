@@ -271,11 +271,31 @@ func RenderUserTextBlock(content string, width int, theme *ui.Theme) string {
 	return b.String()
 }
 
+// RenderModelSwapMarker renders a model-switch event for both live stream
+// segments and reloaded transcript history so the two views stay identical.
+func RenderModelSwapMarker(marker core.ModelSwapMarker, theme *ui.Theme) string {
+	if theme == nil {
+		theme = sharedTheme
+	}
+	text := strings.TrimSpace(marker.DisplayText)
+	if text == "" {
+		text = core.FormatModelSwapMarker(marker)
+	}
+	muted := lipgloss.NewStyle().Foreground(theme.Muted).Italic(true)
+	if marker.Refusal != nil {
+		if first, rest, ok := strings.Cut(text, "\n"); ok {
+			return lipgloss.NewStyle().Foreground(theme.Warning).Render(first) + "\n" + muted.Render(rest)
+		}
+	}
+	return muted.Render(text)
+}
+
 func (r *MessageBlockRenderer) renderEventMessage(msg *session.Message) string {
-	text := strings.TrimSpace(msg.TextContent)
 	if marker, ok := core.ParseModelSwapMarker(msg.ToLLMMessage()); ok {
-		text = marker.DisplayText
-	} else if marker, ok := llm.ParseRunErrorMarker(msg.ToLLMMessage()); ok {
+		return RenderModelSwapMarker(marker, r.theme) + "\n\n"
+	}
+	text := strings.TrimSpace(msg.TextContent)
+	if marker, ok := llm.ParseRunErrorMarker(msg.ToLLMMessage()); ok {
 		text = marker.Message
 	}
 	if text == "" {
@@ -677,7 +697,7 @@ func completedSubagentSegment(call *core.ToolCall, run subagentview.CompletedRun
 	segment := ui.Segment{
 		Type: ui.SegmentTool, ToolName: tools.SpawnAgentToolName, ToolInfo: info,
 		ToolCallID: run.ParentCallID, ToolStatus: status, Complete: true,
-		SubagentID: run.AgentID, SubagentStatus: run.SubagentStatus,
+		SubagentID: run.AgentID, SubagentStatus: run.SubagentStatus, SubagentHandover: run.Handover,
 		SubagentHasProgress: true, SubagentToolCalls: run.ToolCalls,
 		SubagentTotalTokens: run.InputTokens + run.OutputTokens,
 		SubagentProvider:    run.Provider, SubagentModel: run.Model,

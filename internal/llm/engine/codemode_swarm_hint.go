@@ -21,7 +21,7 @@ func (e *Engine) swarmAvailability(ctx context.Context, req core.Request) (limit
 	if !codemode.Available() {
 		return 0, "needs code mode. Use a build with code mode enabled and resend the command."
 	}
-	if !e.provider.Capabilities().ToolCalls {
+	if !e.currentProvider().Capabilities().ToolCalls {
 		return 0, "needs a model that supports tool calls. Switch models and resend the command."
 	}
 	for _, name := range []string{codemode.ExecToolName, codemode.WaitToolName, codemode.CancelToolName} {

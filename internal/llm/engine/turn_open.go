@@ -7,6 +7,7 @@ import (
 
 	"github.com/term-llm/term-llm/internal/llm/core"
 	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
+	"github.com/term-llm/term-llm/internal/llm/engine/refusalhandover"
 	"github.com/term-llm/term-llm/internal/llm/engine/swarmcommand"
 	"github.com/term-llm/term-llm/internal/restart"
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
@@ -18,8 +19,8 @@ func observeMainModelSelection(ctx context.Context, req *core.Request, stream co
 	}
 }
 
-func (e *Engine) requestNativeToolFallback(req *core.Request, planner core.ToolSurfacePlanner, runID string, cause error, committed bool) (bool, string) {
-	if req.Persistent != nil || req.NativeToolDiscovery == nil || cause == nil || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || IsContextOverflowError(cause) {
+func (e *Engine) requestNativeToolFallback(provider core.Provider, req *core.Request, planner core.ToolSurfacePlanner, runID string, cause error, committed bool) (bool, string) {
+	if req.Persistent != nil || req.NativeToolDiscovery == nil || cause == nil || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || IsContextOverflowError(cause) || refusalhandover.IsRefusal(cause) {
 		return false, ""
 	}
 	nativePlanner, ok := planner.(core.NativeToolDiscoveryPlanner)
@@ -28,13 +29,13 @@ func (e *Engine) requestNativeToolFallback(req *core.Request, planner core.ToolS
 	}
 	fallback, reason := nativePlanner.FallbackNativeToolDiscovery(runID, cause, committed)
 	if fallback {
-		resetProviderConversation(e.provider)
+		resetProviderConversation(provider)
 		runtimeoutput.Warn("native tool discovery fell back to portable", "reason", reason, "session_id", req.SessionID)
 	}
 	return fallback, reason
 }
 
-func (e *Engine) openProviderTurnStream(ctx context.Context, req *core.Request, send corestream.Sender, task *restart.Task, checkpointErr error, baseMessageCount, maxTurns int, planner core.ToolSurfacePlanner, runID string, modelSwitchOrdinal *int, originalToolChoice core.ToolChoice, forcedChoice *forcedChoiceState, originalTools *[]core.ToolSpec, compaction *runCompactionController, requestNativeFallback func(error, bool) (bool, string), attempt int, providerInFlight *bool, swarm *swarmcommand.Turn) (core.Stream, error) {
+func (e *Engine) openProviderTurnStream(ctx context.Context, provider core.Provider, req *core.Request, send corestream.Sender, task *restart.Task, checkpointErr error, baseMessageCount, maxTurns int, planner core.ToolSurfacePlanner, runID string, modelSwitchOrdinal *int, originalToolChoice *core.ToolChoice, forcedChoice *forcedChoiceState, originalTools *[]core.ToolSpec, compaction *runCompactionController, requestNativeFallback func(error, bool) (bool, string), attempt int, providerInFlight *bool, swarm *swarmcommand.Turn, handover *refusalhandover.State, uncommittedRetries *int, uncommittedPriorErr *error) (core.Stream, error) {
 	if task.Pending() && checkpointErr == nil {
 		return nil, e.suspend(ctx, *req, attempt, nil, false, baseMessageCount)
 	}
@@ -54,13 +55,13 @@ func (e *Engine) openProviderTurnStream(ctx context.Context, req *core.Request, 
 			// The previous turn ignored a forced tool_choice; retry it forced.
 			// The state is spent when this turn completes, so an uncommitted
 			// retry of the same turn stays forced.
-			req.ToolChoice = originalToolChoice
+			req.ToolChoice = *originalToolChoice
 		} else {
 			// Ensure we are in Auto mode for follow-up turns in the loop
 			req.ToolChoice = core.ToolChoice{Mode: core.ToolChoiceAuto}
 		}
 	}
-	if err := e.prepareTurnToolSurface(ctx, req, planner, runID, attempt, maxTurns, originalTools); err != nil {
+	if err := e.prepareTurnToolSurface(ctx, provider, req, planner, runID, attempt, maxTurns, originalTools); err != nil {
 		return nil, err
 	}
 	if err := e.prepareSwarmAndCompactTurn(ctx, req, compaction, swarm); err != nil {
@@ -99,11 +100,11 @@ func (e *Engine) openProviderTurnStream(ctx context.Context, req *core.Request, 
 	// For attempt 0: captures state after applyExternalSearch modifications
 	// For attempt > 0: captures tool results appended in previous turn
 	if e.debugLogger != nil {
-		e.debugLogger.LogTurnRequest(attempt, e.provider.Name(), providerReq.Model, providerReq)
+		e.debugLogger.LogTurnRequest(attempt, provider.Name(), providerReq.Model, providerReq)
 	}
 
 	if req.DebugRaw {
-		env.debugRawRequest(req.DebugRaw, e.provider.Name(), e.provider.Credential(), providerReq, fmt.Sprintf("Request (turn %d)", attempt))
+		env.debugRawRequest(req.DebugRaw, provider.Name(), provider.Credential(), providerReq, fmt.Sprintf("Request (turn %d)", attempt))
 	}
 
 	e.ClearInlineFlush()
@@ -119,9 +120,12 @@ func (e *Engine) openProviderTurnStream(ctx context.Context, req *core.Request, 
 		compaction.recall.offered.Store(0)
 		providerCtx = withoutRecallAdmission(ctx)
 	}
-	stream, err := e.provider.Stream(providerCtx, providerReq)
+	stream, err := provider.Stream(providerCtx, providerReq)
 	if err != nil {
-		return nil, e.handleProviderOpenFailure(send, compaction, *originalTools, originalToolChoice, requestNativeFallback, err)
+		if ctx.Err() == nil {
+			*providerInFlight = false
+		}
+		return nil, e.handleProviderOpenFailure(ctx, provider, req, send, compaction, planner, runID, modelSwitchOrdinal, originalTools, originalToolChoice, requestNativeFallback, handover, attempt, uncommittedRetries, uncommittedPriorErr, err)
 	}
 
 	swarm.Report(send)
@@ -129,14 +133,14 @@ func (e *Engine) openProviderTurnStream(ctx context.Context, req *core.Request, 
 	return stream, nil
 }
 
-func (e *Engine) prepareTurnToolSurface(ctx context.Context, req *core.Request, planner core.ToolSurfacePlanner, runID string, attempt, maxTurns int, originalTools *[]core.ToolSpec) error {
+func (e *Engine) prepareTurnToolSurface(ctx context.Context, provider core.Provider, req *core.Request, planner core.ToolSurfacePlanner, runID string, attempt, maxTurns int, originalTools *[]core.ToolSpec) error {
 	if planner != nil {
-		resetReason, err := planner.PrepareTurn(ctx, e.provider, req, runID, attempt, maxTurns)
+		resetReason, err := planner.PrepareTurn(ctx, provider, req, runID, attempt, maxTurns)
 		if err != nil {
 			return fmt.Errorf("prepare tool discovery turn: %w", err)
 		}
 		if resetReason != "" {
-			resetProviderConversation(e.provider)
+			resetProviderConversation(provider)
 			runtimeoutput.Debug("reset provider conversation for tool-surface change", "reason", resetReason, "session_id", req.SessionID, "turn", attempt)
 		}
 	}
@@ -173,10 +177,10 @@ func (e *Engine) warnNearTurnContextLimit(req *core.Request, send corestream.Sen
 	return send.Send(core.Event{Type: core.EventPhase, Text: fmt.Sprintf(core.WarningPhasePrefix+"context is %d%% full. Add auto_compact: true to your config to enable automatic compaction.", pct)})
 }
 
-func (e *Engine) handleProviderOpenFailure(send corestream.Sender, compaction *runCompactionController, originalTools []core.ToolSpec, originalToolChoice core.ToolChoice, requestNativeFallback func(error, bool) (bool, string), err error) error {
+func (e *Engine) handleProviderOpenFailure(ctx context.Context, provider core.Provider, req *core.Request, send corestream.Sender, compaction *runCompactionController, planner core.ToolSurfacePlanner, runID string, modelSwitchOrdinal *int, originalTools *[]core.ToolSpec, originalToolChoice *core.ToolChoice, requestNativeFallback func(error, bool) (bool, string), handover *refusalhandover.State, attempt int, uncommittedRetries *int, uncommittedPriorErr *error, err error) error {
 	// Try compacting and retrying a context overflow once.
 	if compaction.config != nil && IsContextOverflowError(err) && !compaction.reactiveDone {
-		retry, reactErr := compaction.compactReactiveOverflow(originalTools, originalToolChoice)
+		retry, reactErr := compaction.compactReactiveOverflow(*originalTools, *originalToolChoice)
 		if reactErr != nil {
 			return reactErr
 		}
@@ -184,8 +188,20 @@ func (e *Engine) handleProviderOpenFailure(send corestream.Sender, compaction *r
 			return errEngineTurnRetry
 		}
 	}
+	if handedOver, handoverErr := e.attemptRefusalHandover(refusalHandoverInput{
+		ctx: ctx, provider: provider, req: req, send: send, compaction: compaction,
+		planner: planner, runID: runID, modelSwitchOrdinal: modelSwitchOrdinal,
+		originalTools: originalTools, originalToolChoice: originalToolChoice,
+		handover: handover, attempt: attempt, attemptSet: true,
+	}, err); handoverErr != nil {
+		return handoverErr
+	} else if handedOver {
+		*uncommittedRetries = 0
+		*uncommittedPriorErr = nil
+		return errEngineTurnRetry
+	}
 	if compaction.softActive {
-		compaction.restoreSoftFailure(originalTools, originalToolChoice, err)
+		compaction.restoreSoftFailure(*originalTools, *originalToolChoice, err)
 	}
 	if compaction.config == nil && compaction.inputLimit > 0 && !e.contextNoticeEmitted.Load() && IsContextOverflowError(err) {
 		e.contextNoticeEmitted.Store(true)

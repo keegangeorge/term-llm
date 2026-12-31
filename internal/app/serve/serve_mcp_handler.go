@@ -73,8 +73,8 @@ func (rt *serveRuntime) ensureMCPManagerLocked() error {
 	} else if err := rt.mcpManager.EnsureConfig(); err != nil {
 		return fmt.Errorf("failed to load MCP config: %w", err)
 	}
-	if rt.provider != nil {
-		rt.mcpManager.SetSamplingProvider(rt.provider, rt.defaultModel, rt.yoloEnabled())
+	if current := rt.selection(); current.Provider != nil {
+		rt.mcpManager.SetSamplingProvider(current.Provider, current.Model, rt.yoloEnabled())
 	}
 	return nil
 }
@@ -278,13 +278,9 @@ func runtimeProviderName(rt *serveRuntime) string {
 	if rt == nil {
 		return "unknown"
 	}
-	if rt.provider != nil {
-		if name := strings.TrimSpace(rt.provider.Name()); name != "" {
-			return name
-		}
-	}
-	if key := strings.TrimSpace(rt.providerKey); key != "" {
-		return key
+	selected := rt.selection()
+	if name := selected.DisplayName(strings.TrimSpace(selected.Key)); name != "" {
+		return name
 	}
 	return "unknown"
 }
@@ -293,7 +289,7 @@ func runtimeModelName(rt *serveRuntime) string {
 	if rt == nil {
 		return "unknown"
 	}
-	if model := strings.TrimSpace(rt.defaultModel); model != "" {
+	if model := strings.TrimSpace(rt.selection().Model); model != "" {
 		return model
 	}
 	if rt.sessionMeta != nil {
@@ -327,7 +323,7 @@ func (s *serveServer) persistSessionMCPSelectionLocked(ctx context.Context, sess
 		sess = &session.Session{
 			ID:          sessionID,
 			Provider:    runtimeProviderName(rt),
-			ProviderKey: strings.TrimSpace(rt.providerKey),
+			ProviderKey: strings.TrimSpace(rt.selection().Key),
 			Model:       runtimeModelName(rt),
 			Mode:        session.ModeChat,
 			Origin:      session.OriginWeb,

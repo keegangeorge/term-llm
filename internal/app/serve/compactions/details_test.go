@@ -251,3 +251,37 @@ func TestHandleDetailsRejectsBadRequests(t *testing.T) {
 		}
 	}
 }
+
+func TestDescribeCondensedStartsAtHandover(t *testing.T) {
+	var log transcript
+	log.add(core.UserText("archived question"), false)
+	log.step(false, "reused", "archived output")
+	log.add(core.UserText("[Agent Handover: before:old -> after:new]\n\nContext synopsis"), false)
+	log.add(core.AssistantText("Briefing received."), true)
+	log.add(core.UserText("switch trigger"), false) // 105
+	log.add(core.ModelSwapEventMessage(core.ModelSwapMarker{FromModel: "old", ToModel: "new", Status: core.ModelSwapSucceeded}), false)
+	log.step(false, "reused", "new output")
+	log.add(core.UserText("please proceed"), false)
+	boundary := len(log.rows)
+	log.summary(condensedNote, nil)
+	log.step(true, "reused", "new output")
+
+	got, ok := Describe(log.rows, boundary)
+	want := []Turn{{MessageID: 105, Text: "switch trigger", Bytes: 10, KeptBytes: 10, Whole: 1}}
+	if !ok || !reflect.DeepEqual(got.Turns, want) {
+		t.Fatalf("turns = %+v, found %v; want %+v", got.Turns, ok, want)
+	}
+}
+
+func TestDescribeKeptDoesNotCountCopiedHandoverBriefing(t *testing.T) {
+	var log transcript
+	briefing := core.UserText(engine.HandoverDocumentPrefix + "@old -> @new]\n\nContext synopsis")
+	log.add(briefing, false)
+	boundary := len(log.rows)
+	log.summary("## Objective\n- Continue", nil)
+	log.add(briefing, true)
+
+	if got, ok := Describe(log.rows, boundary); !ok || got.Kept != nil {
+		t.Fatalf("only a briefing was copied, got kept details %+v, found %v", got.Kept, ok)
+	}
+}

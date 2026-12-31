@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/session/activetimedb"
 )
 
@@ -368,6 +369,14 @@ func (s *SQLiteStore) RecoverExpiredResponseRuns(ctx context.Context, limit int)
 			return nil, err
 		}
 		if err := activetimedb.Credit(ctx, tx, sessionID, fence, activeMs); err != nil {
+			tx.Rollback()
+			return nil, err
+		}
+		settled, err := s.settleOrphanedSwitchesTx(ctx, tx, sessionID, id, core.ModelSwapInterrupted)
+		if err == nil && settled {
+			finalRev, err = s.bumpTranscriptRevPreservingRedo(ctx, tx, sessionID)
+		}
+		if err != nil {
 			tx.Rollback()
 			return nil, err
 		}

@@ -51,10 +51,11 @@ func (rt *serveRuntime) connectDirectSkill(ctx context.Context, inputs []core.Me
 }
 
 func (rt *serveRuntime) ensureSkillMCPManagerLocked() error {
-	if rt.mcpManager != nil || rt.engine == nil || rt.provider != nil && !rt.provider.Capabilities().ToolCalls {
+	current := rt.selection()
+	if rt.mcpManager != nil || rt.engine == nil || current.Provider != nil && !current.Provider.Capabilities().ToolCalls {
 		return nil
 	}
-	opts := mcpstart.MCPOptions{Provider: rt.provider, Model: rt.defaultModel, YoloMode: rt.yoloEnabled(), ToolDiscovery: rt.toolDiscovery}
+	opts := mcpstart.MCPOptions{Provider: current.Provider, Model: current.Model, YoloMode: rt.yoloEnabled(), ToolDiscovery: rt.toolDiscovery}
 	mgr, err := mcpstart.SkillManager(rt.mcpIdentity, mcpstart.ProxyLoader(rt.modelPolicyConfig, nil), opts, rt.engine)
 	if err == nil {
 		rt.setMCPManager(mgr)

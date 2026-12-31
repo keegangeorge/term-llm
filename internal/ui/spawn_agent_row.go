@@ -44,12 +44,17 @@ func renderSpawnAgentRow(seg *Segment, circle, info string, width, wavePos int, 
 		return "", false
 	}
 	label := spawnAgentLabel(seg)
-	if !seg.SubagentHasProgress && label == "" {
+	handover := terminaltext.SanitizeSingleLine(seg.SubagentHandover)
+	if !seg.SubagentHasProgress && label == "" && handover == "" {
 		return "", false
 	}
 	meta := spawnAgentName(info)
 	if seg.SubagentHasProgress {
 		meta += "  " + formatSpawnAgentStats(seg.SubagentToolCalls, seg.SubagentTotalTokens, seg.SubagentStartTime, seg.SubagentEndTime)
+	}
+	if handover != "" {
+		meta += "  " + handover
+	} else if seg.SubagentHasProgress {
 		if pm := formatProviderModel(terminaltext.SanitizeSingleLine(seg.SubagentProvider), terminaltext.SanitizeSingleLine(seg.SubagentModel)); pm != "" {
 			meta += "  " + pm
 		}

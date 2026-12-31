@@ -1,6 +1,12 @@
 import type { ActivitySnapshot, StatsChild } from '../api/endpoints';
 import type { SessionActivityActiveTime } from '../api/generated/types';
 import { displayLabel } from './display-label';
+import {
+  formatSubagentModelHandover,
+  parseSubagentModelHandover,
+  subagentModelHandoverTarget,
+  type SubagentHandoverIndex,
+} from './subagent-handover';
 
 const plain = (value: string | undefined) => (value || '').replace(/\s+/g, ' ').trim();
 const short = (value: string, max = 76) =>
@@ -284,6 +290,8 @@ export interface ActivityRow {
   /** Configured agent name for agent rows; shown beside the task summary. */
   agent?: string;
   subtitle: string;
+  /** Short refusal handover note, e.g. "refused (cyber) → claude-bin:opus-max". */
+  handover?: string;
   sessionId?: string;
   runId?: string;
   active: boolean;
@@ -326,19 +334,34 @@ function agentTitles(children: StatsChild[]): string[] {
   });
 }
 
-export function activityRows(snapshot: ActivitySnapshot | null, now = Date.now()): ActivityRow[] {
+export function activityRows(
+  snapshot: ActivitySnapshot | null,
+  now = Date.now(),
+  handovers?: SubagentHandoverIndex,
+): ActivityRow[] {
   if (!snapshot) return [];
   const children = (snapshot.agents || []).filter((child) => child.kind !== 'skill_run');
   const titles = agentTitles(children);
   const agents: ActivityRow[] = children.map((child, index) => {
     const live = child.live === true;
     const state = agentState(child);
+    const modelHandover =
+      parseSubagentModelHandover(child.model_handover) ??
+      handovers?.bySessionId.get(child.session_id) ??
+      (child.handle ? handovers?.byHandle.get(child.handle) : undefined) ??
+      (child.parent_spawn_call_id
+        ? handovers?.bySpawnCallId.get(child.parent_spawn_call_id)
+        : undefined);
+    const handover = formatSubagentModelHandover(modelHandover);
+    const handoverTarget = subagentModelHandoverTarget(modelHandover);
+    const model = handoverTarget ? '' : plain(child.model);
     return {
       key: `agent:${child.session_id}`,
       kind: 'agent',
       title: titles[index],
       agent: agentName(child) || 'agent',
-      subtitle: [plain(child.model), tokenTotal(child)].filter(Boolean).join(' · '),
+      subtitle: [model, tokenTotal(child)].filter(Boolean).join(' · '),
+      ...(handover ? { handover } : {}),
       sessionId: child.session_id,
       state,
       active: live,

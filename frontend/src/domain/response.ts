@@ -1,4 +1,8 @@
-import type { CoreCompactionInfo, CoreSwarmMessageProvenance } from '../api/generated/types';
+import type {
+  CoreCompactionInfo,
+  CoreRefusalDetails,
+  CoreSwarmMessageProvenance,
+} from '../api/generated/types';
 import { publishedMediaKind } from './published-media';
 import { authorFrom } from './authors';
 import { voiceInputFrom } from './voice-input';
@@ -245,17 +249,19 @@ function assistant(
   responseId: string,
   ordinal = 0,
 ): [Message[], Message, boolean] {
-  const existing = [...messages]
-    .reverse()
-    .find(
-      (message) =>
-        message.role === 'assistant' &&
-        message.responseId === responseId &&
-        message.assistantSegmentOrdinal === ordinal,
-    );
-  if (existing) return [messages, existing, false];
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.responseId !== responseId) continue;
+    if (['tool-group', 'model-swap', 'compaction-boundary', 'user'].includes(message.role)) break;
+    if (message.role === 'assistant' && message.assistantSegmentOrdinal === ordinal)
+      return [messages, message, false];
+  }
+  const baseId = `${responseId}:assistant:${ordinal}`;
+  const id = messages.some((message) => message.id === baseId)
+    ? `${baseId}:${messages.length}`
+    : baseId;
   const created: Message = {
-    id: `${responseId}:assistant:${ordinal}`,
+    id,
     role: 'assistant',
     content: '',
     created: Date.now(),
@@ -451,6 +457,42 @@ function validate(
       sequence,
     );
   return { duplicate: false, sequence, responseId, epoch };
+}
+
+export function modelSwitchResponseId(
+  swap: Pick<Message, 'responseId' | 'boundaryId'>,
+): string | undefined {
+  if (swap.responseId) return swap.responseId;
+  if (swap.boundaryId?.startsWith('toolrun_')) return undefined;
+  return swap.boundaryId?.match(/^(.+):(?:model-swap|model-switch:\d+)$/)?.[1];
+}
+
+export function modelSwitchWasAbandoned(status?: string): boolean {
+  return status === 'failed' || status === 'cancelled' || status === 'interrupted';
+}
+
+export function modelSwapRefusal(value: unknown): CoreRefusalDetails | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const source = value as Record<string, unknown>;
+  const type = text(source.type).trim();
+  const code = text(source.code).trim();
+  const message = text(source.message).trim();
+  if (!type && !code && !message) return undefined;
+  return {
+    ...(type ? { type } : {}),
+    ...(code ? { code } : {}),
+    ...(message ? { message } : {}),
+  };
+}
+
+export function withModelSwapHandover(messages: Message[], responseId: string): Message[] {
+  const marker = messages.find(
+    (message) =>
+      message.boundaryId === `${responseId}:model-swap` && message.swapStatus === 'started',
+  );
+  return marker && marker.swapStrategy !== 'handover'
+    ? replaceMessage(messages, marker, { swapStrategy: 'handover' })
+    : messages;
 }
 
 /** Shared by ordered SSE reduction and authoritative snapshot recovery. */
@@ -924,40 +966,62 @@ export function reduceResponse(
         retry: undefined,
       };
     }
-    case 'response.model_swap.progress':
-      return { ...next, modelSwap: projectModelSwapProgress(event, projection.modelSwap) };
+    case 'response.model_swap.progress': {
+      const modelSwap = projectModelSwapProgress(event, projection.modelSwap);
+      if (modelSwap?.swapStrategy === 'handover')
+        messages = withModelSwapHandover(messages, responseId);
+      return { ...next, messages, modelSwap };
+    }
     case 'response.model_switch': {
       const fromModel = text(event.from_model).trim();
       const toModel = text(event.to_model || event.model).trim();
       const boundaryId = text(event.boundary_id).trim();
-      if (!fromModel || !toModel || !boundaryId)
+      const swapStatus = text(event.swap_status).trim();
+      // The server may not know which model an old session last used, but it
+      // always knows where a recorded switch is going.
+      if ((!fromModel && !swapStatus) || !toModel || !boundaryId)
         throw new ResponseProtocolError(
           'Model switch is missing authoritative runtime identity',
           'gap',
         );
+      const refusal = modelSwapRefusal(event.refusal);
+      const marker: Message = {
+        id: boundaryId,
+        role: 'model-swap',
+        content: text(event.message),
+        created: Date.now(),
+        responseId,
+        eventSequence: checked.sequence,
+        boundaryId,
+        fromProvider: text(event.from_provider).trim(),
+        fromModel,
+        fromEffort: text(event.from_reasoning_effort).trim(),
+        toProvider: text(event.to_provider).trim(),
+        toModel,
+        toEffort: text(event.to_reasoning_effort ?? event.reasoning_effort).trim(),
+        swapStatus,
+        swapStrategy:
+          text(event.swap_strategy).trim() ||
+          (boundaryId === `${responseId}:model-swap` && swapStatus === 'started'
+            ? projection.modelSwap?.swapStrategy || ''
+            : ''),
+        ...(refusal ? { refusal } : {}),
+      };
+      const recorded = messages.find((message) => message.boundaryId === boundaryId);
+      const supersedes =
+        swapStatus !== 'started' &&
+        (!modelSwitchWasAbandoned(recorded?.swapStatus) || modelSwitchWasAbandoned(swapStatus));
       return {
         ...next,
-        messages: [
-          ...closeToolGroups(messages),
-          {
-            id: boundaryId,
-            role: 'model-swap',
-            content: text(event.message),
-            created: Date.now(),
-            responseId,
-            eventSequence: checked.sequence,
-            boundaryId,
-            fromProvider: text(event.from_provider).trim(),
-            fromModel,
-            fromEffort: text(event.from_reasoning_effort).trim(),
-            toProvider: text(event.to_provider).trim(),
-            toModel,
-            toEffort: text(event.to_reasoning_effort ?? event.reasoning_effort).trim(),
-            swapStatus: text(event.swap_status).trim(),
-            swapStrategy: text(event.swap_strategy).trim(),
-          },
-        ],
-        modelSwap: undefined,
+        messages: !recorded
+          ? [...closeToolGroups(messages), marker]
+          : supersedes
+            ? replaceMessage(messages, recorded, { ...marker, created: recorded.created })
+            : messages,
+        modelSwap:
+          boundaryId === `${responseId}:model-swap` && swapStatus !== 'started'
+            ? undefined
+            : projection.modelSwap,
       };
     }
     case 'response.retry':
@@ -969,11 +1033,36 @@ export function reduceResponse(
           error: text(event.error || event.message),
         },
       };
-    case 'response.attempt.discard':
+    case 'response.attempt.discard': {
+      const rawTurnIndex = event.provider_turn_index;
+      const turnIndex =
+        rawTurnIndex != null &&
+        rawTurnIndex !== '' &&
+        Number.isSafeInteger(Number(rawTurnIndex)) &&
+        Number(rawTurnIndex) >= 0
+          ? Number(rawTurnIndex)
+          : undefined;
+      let lastToolBoundary = -1;
+      if (turnIndex !== undefined && turnIndex > 0) {
+        for (let index = messages.length - 1; index >= 0; index -= 1) {
+          const candidate = messages[index];
+          if (
+            candidate.responseId === responseId &&
+            candidate.role === 'tool-group' &&
+            (candidate.toolGroupClosed === true ||
+              candidate.status !== 'running' ||
+              Boolean(candidate.tools?.some((entry) => entry.status !== 'running')))
+          ) {
+            lastToolBoundary = index;
+            break;
+          }
+        }
+      }
       return {
         ...next,
         messages: messages.filter(
-          (message) =>
+          (message, index) =>
+            index <= lastToolBoundary ||
             message.responseId !== responseId ||
             !['assistant', 'tool-group', 'reasoning'].includes(message.role),
         ),
@@ -982,6 +1071,7 @@ export function reduceResponse(
         modelSwap: undefined,
         retry: undefined,
       };
+    }
     case 'response.ask_user.prompt': {
       const callId = text(event.call_id);
       const questions = Array.isArray(event.questions)

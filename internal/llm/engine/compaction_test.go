@@ -520,3 +520,12 @@ func TestIsHandoverAcknowledgement(t *testing.T) {
 		})
 	}
 }
+
+func TestHandoverEmptyDocumentReturnsHelperUsage(t *testing.T) {
+	usage := core.Usage{InputTokens: 53, CachedInputTokens: 12, OutputTokens: 7}
+	provider := mockprovider.NewMockProvider("mock").AddTurn(mockprovider.MockTurn{Text: " \n", Usage: usage})
+	result, err := (CompactionEnv{}).Handover(t.Context(), provider, "mock", "", "", []core.Message{core.UserText("question")}, "dev", "reviewer", DefaultCompactionConfig(), HandoverOptions{})
+	if err == nil || result == nil || result.Document != "" || len(result.NewMessages) != 0 || result.Usage != usage {
+		t.Fatalf("empty handover result = %+v, error = %v; want helper usage %+v and an error", result, err, usage)
+	}
+}

@@ -423,7 +423,7 @@ func (s *serveServer) handleResponseRuntimeError(w http.ResponseWriter, r *http.
 			model := strings.TrimSpace(req.Model)
 			if model == "" {
 				if existing, ok := s.sessionMgr.Get(sessionID); ok && existing != nil {
-					model = existing.defaultModel
+					model = existing.selection().Model
 				}
 			}
 			s.streamFailedResponseRun(ctx, w, sessionID, previousResponseID, model, "conflict_error", err.Error())
@@ -574,7 +574,7 @@ func (s *serveServer) handleResolvedResponses(w http.ResponseWriter, r *http.Req
 	}
 	model := strings.TrimSpace(rr.req.Model)
 	if model == "" {
-		model = strings.TrimSpace(selected.runtime.defaultModel)
+		model = strings.TrimSpace(selected.runtime.selection().Model)
 	}
 	mode, clearStaleMode, swarmModel, err := rr.req.resolveRuntimeTurnOptions(selected.runtime, originalModel, provider, model, plan.requested.reasoningMode != "")
 	if err != nil {
@@ -756,7 +756,8 @@ func (s *serveServer) executeResolvedResponse(w http.ResponseWriter, r *http.Req
 	r = r.WithContext(ctx)
 	llmReq := s.buildResponsesLLMRequest(req, runtime, sessionID, firstPartyUI)
 	llmReq.SwarmModel = opts.swarmModel
-	if !rr.freshConversation && req.Reasoning != nil &&
+	// A model switch saves the mode with the model, if it succeeds.
+	if swap == nil && !rr.freshConversation && req.Reasoning != nil &&
 		(opts.clearStaleMode || ((mode == "standard" || mode == "pro") && llm.SupportsReasoningMode(provider, model))) {
 		s.syncPersistedSessionReasoningMode(ctx, sessionID, runtime, mode)
 	}

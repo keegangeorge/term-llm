@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/preact';
+import { act, render, screen } from '@testing-library/preact';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 import { StoreContext } from '../app/context';
@@ -49,6 +49,43 @@ describe('header conversation title', () => {
 });
 
 describe('runtime header', () => {
+  it('shows the child model and context only while the composer is absent', () => {
+    const app = new AppStore(testConfig);
+    store = app;
+    app.sessions.value = [
+      testSession({
+        parentSessionId: 'parent',
+        activeModel: 'openai/child-model',
+        contextUsage: { usedTokens: 3200, cachedInputTokens: 0, estimated: false },
+      }),
+    ];
+    app.activeSessionId.value = 's1';
+    app.draftActive.value = false;
+    render(
+      <StoreContext.Provider value={app}>
+        <Header />
+      </StoreContext.Provider>,
+    );
+    expect(screen.getByText('child-model')).toBeVisible();
+    expect(screen.getByRole('button', { name: /Context window:/ })).toBeVisible();
+
+    act(() => {
+      app.runs.value = {
+        s1: initialProjection({
+          responseId: 'child-run',
+          sessionId: 's1',
+          epoch: 1,
+          status: 'streaming',
+          lastSequence: 1,
+          startedRev: 0,
+          reconnects: 0,
+        }),
+      };
+    });
+    expect(screen.queryByText('child-model')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Context window:/ })).not.toBeInTheDocument();
+  });
+
   it('keeps the selected model visible while its session swap is in progress', async () => {
     store = new AppStore(testConfig);
     store.selectedProvider.value = 'chatgpt';

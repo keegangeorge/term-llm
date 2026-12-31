@@ -221,7 +221,7 @@ Start a message with `/swarm <task>` in terminal chat or the built-in web compos
 
 In the web UI, expand **Swarm instructions added** beside your message’s timestamp to see what the coordinator was asked to do for this turn. The label confirms that the request included the instructions, not that workers have started.
 
-Open **Activity → Swarm boards** to read worker posts while a swarm runs or after it finishes. A board appears only if posting is enabled, and workers may not post. The session owner can see the latest 200 posts per board, excluding automatic roster and exit messages. The runtime keeps active boards and the eight most recently finished boards in memory. They disappear when the runtime is evicted or the server restarts.
+Open **Activity → Swarm boards** to read worker posts while a swarm runs or after it finishes. Every swarm the assistant launches has a board, but workers may not post to it. The session owner can see the latest 200 posts per board, excluding automatic roster and exit messages. The runtime keeps active boards and the eight most recently finished boards in memory. They disappear when the runtime is evicted or the server restarts.
 
 Describe the task and any worker count, models, or stages in plain language:
 
@@ -407,6 +407,7 @@ Event types, in typical order:
 | `phase` | `phase` |
 | `attempt.discard` | Remove the last `text_deltas` text chunks. `retry` alone retracts nothing. |
 | `retry` | `attempt`, `max`, `wait_seconds` |
+| `model.switch` | On a [refusal handover](/reference/providers-and-models/#hand-over-after-a-provider-refusal): `from_provider`, `from_model`, `to_provider`, `to_model`, `strategy`, `refusal`, `message`, and optional effort and `boundary_id` fields |
 | `image` | `path` |
 | `diff` | `path`, `old`, `new`, `line` |
 | `progressive.result` | `exit_reason`, `finalized`, plus optional `session_id`/`sequence`/`reason`/`message`/`progress`/`final_response`/`fallback_text` (only with `--progressive`) |

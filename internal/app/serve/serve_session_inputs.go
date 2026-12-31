@@ -144,7 +144,7 @@ func (s *serveServer) resolveUIRuntimeRebuild(ctx context.Context, request *serv
 	if strings.TrimSpace(request.Provider) == "" || !s.runtimeKeepsSessionIdentity(old, durableProvider) {
 		// Reuse the durable identity read during admission. The installed
 		// runtime might have been warmed on the wrong (default) provider.
-		request.Provider, request.Model = runtimeProviderKey(old), old.defaultModel
+		request.Provider, request.Model = runtimeProviderKey(old), old.selection().Model
 		if durableProvider != "" {
 			request.Provider, request.Model = durableProvider, durableModel
 		}

@@ -120,7 +120,7 @@ func (r *responseRun) resolvePendingInteractionsLocked(outcome string) {
 func (r *responseRun) applyRecoveryEventLocked(event string, payload map[string]any) {
 	event = steeringWireEvent(nil, event)
 	payload = normalizeSteeringObject(payload, true).(map[string]any)
-	if wire.ClearsModelSwapProgress(event) {
+	if wire.ClearsModelSwapProgress(event, payload) {
 		r.recoveryEvents = wire.ClearModelSwapProgress(r.recoveryEvents)
 	}
 	if event == "response.completed" || event == "response.cancelled" || event == "response.failed" {
@@ -499,6 +499,9 @@ func (r *responseRun) appendRecoveryMessageRoleFieldsLocked(entry map[string]any
 		entry["to_reasoning_effort"] = msg.ModelSwap.ToEffort
 		entry["swap_status"] = msg.ModelSwap.Status
 		entry["swap_strategy"] = msg.ModelSwap.Strategy
+		if msg.ModelSwap.Refusal != nil {
+			entry["refusal"] = msg.ModelSwap.Refusal
+		}
 	}
 }
 

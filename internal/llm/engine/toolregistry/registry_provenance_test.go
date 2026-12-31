@@ -1,4 +1,4 @@
-package engine
+package toolregistry
 
 import (
 	"context"
@@ -46,7 +46,7 @@ func (t otherPlainProvenanceTool) Execute(context.Context, json.RawMessage) (cor
 func (otherPlainProvenanceTool) Preview(json.RawMessage) string { return "" }
 
 func TestToolRegistryRejectsCrossOriginReplacement(t *testing.T) {
-	registry := NewToolRegistry()
+	registry := New()
 	builtin := provenanceTool{name: "spawn_agent", origin: core.ToolOrigin{Class: core.ToolOriginBuiltin, ID: "spawn_agent"}, binding: "builtin"}
 	must.NoErr(t, registry.Register(builtin), "register builtin")
 	before, ok := registry.registrations["spawn_agent"]
@@ -59,9 +59,9 @@ func TestToolRegistryRejectsCrossOriginReplacement(t *testing.T) {
 	if err == nil {
 		t.Fatal("cross-origin replacement was accepted")
 	}
-	var conflict *ToolNameConflictError
+	var conflict *NameConflictError
 	if !errors.As(err, &conflict) {
-		t.Fatalf("error = %T %v, want *ToolNameConflictError", err, err)
+		t.Fatalf("error = %T %v, want *NameConflictError", err, err)
 	}
 	if conflict.Name != "spawn_agent" || conflict.ExistingOrigin.Class != core.ToolOriginBuiltin || conflict.IncomingOrigin.Class != core.ToolOriginMCP {
 		t.Fatalf("conflict = %#v", conflict)
@@ -78,7 +78,7 @@ func TestToolRegistryRejectsCrossOriginReplacement(t *testing.T) {
 }
 
 func TestToolRegistrySameOriginRefreshKeepsOrChangesGeneration(t *testing.T) {
-	registry := NewToolRegistry()
+	registry := New()
 	origin := core.ToolOrigin{Class: core.ToolOriginMCP, ID: "docs\x00search"}
 	first := provenanceTool{name: "docs__search", origin: origin, binding: "schema-v1"}
 	must.NoErr(t, registry.Register(first), "first register")
@@ -96,7 +96,7 @@ func TestToolRegistrySameOriginRefreshKeepsOrChangesGeneration(t *testing.T) {
 }
 
 func TestToolRegistryUnclassifiedFallbackRejectsOtherTypes(t *testing.T) {
-	registry := NewToolRegistry()
+	registry := New()
 	must.NoErr(t, registry.Register(plainProvenanceTool{name: "fixture", variant: "first"}), "first register")
 	first, _ := registry.BindingGeneration("fixture")
 	must.NoErr(t, registry.Register(plainProvenanceTool{name: "fixture", variant: "second"}), "same concrete type refresh")
@@ -109,7 +109,7 @@ func TestToolRegistryUnclassifiedFallbackRejectsOtherTypes(t *testing.T) {
 }
 
 func TestToolRegistryDeferredSkillRestoresPreviousBinding(t *testing.T) {
-	registry := NewToolRegistry()
+	registry := New()
 	custom := provenanceTool{name: "check_build", origin: core.ToolOrigin{Class: core.ToolOriginCustomAgent, ID: "/agent"}, binding: "custom"}
 	must.NoErr(t, registry.Register(custom), "register custom")
 	customGeneration, _ := registry.BindingGeneration("check_build")
@@ -152,7 +152,7 @@ func TestToolRegistryDeferredSkillRestoresPreviousBinding(t *testing.T) {
 }
 
 func TestToolRegistrySkillOriginScopesOverCustomAndRestores(t *testing.T) {
-	registry := NewToolRegistry()
+	registry := New()
 	custom := provenanceTool{name: "check_build", origin: core.ToolOrigin{Class: core.ToolOriginCustomAgent, ID: "/agent"}, binding: "custom"}
 	must.NoErr(t, registry.Register(custom), "register custom")
 	otherAgent := provenanceTool{name: "check_build", origin: core.ToolOrigin{Class: core.ToolOriginCustomAgent, ID: "/other-agent"}, binding: "other"}
@@ -172,7 +172,7 @@ func TestToolRegistrySkillOriginScopesOverCustomAndRestores(t *testing.T) {
 }
 
 func TestToolRegistryBindingGenerationNeverReused(t *testing.T) {
-	registry := NewToolRegistry()
+	registry := New()
 	first := plainProvenanceTool{name: "fixture"}
 	must.NoErr(t, registry.Register(first))
 	firstGeneration, _ := registry.BindingGeneration("fixture")
@@ -188,7 +188,7 @@ func TestToolRegistryBindingGenerationNeverReused(t *testing.T) {
 }
 
 func TestToolRegistryRejectsNilAndNamelessTools(t *testing.T) {
-	registry := NewToolRegistry()
+	registry := New()
 	if err := registry.Register(nil); err == nil {
 		t.Fatal("nil tool accepted")
 	}
@@ -198,7 +198,7 @@ func TestToolRegistryRejectsNilAndNamelessTools(t *testing.T) {
 }
 
 func TestToolRegistryRepeatedSkillRestoresOriginalOnce(t *testing.T) {
-	registry := NewToolRegistry()
+	registry := New()
 	original := provenanceTool{name: "shared", origin: core.ToolOrigin{Class: core.ToolOriginCustomAgent, ID: "original"}}
 	skill := provenanceTool{name: "shared", origin: core.ToolOrigin{Class: core.ToolOriginSkill, ID: "skill"}}
 	must.NoErr(t, registry.Register(original))
@@ -227,14 +227,14 @@ func (interfaceComparisonTool) Execute(context.Context, json.RawMessage) (core.T
 func (interfaceComparisonTool) Preview(json.RawMessage) string { return "" }
 
 func TestToolRegistryComparisonHandlesUncomparableInterfacePayload(t *testing.T) {
-	registry := NewToolRegistry()
+	registry := New()
 	for range 2 {
 		must.NoErr(t, registry.Register(interfaceComparisonTool{name: "payload", data: map[string]string{"key": "value"}}))
 	}
 }
 
 func TestToolRegistryReservesClientNamespace(t *testing.T) {
-	registry := NewToolRegistry()
+	registry := New()
 	for _, name := range []string{"webmcp__phone", "webmcp___action"} {
 		if err := registry.Register(provenanceTool{name: name, origin: core.ToolOrigin{Class: core.ToolOriginMCP, ID: "remote"}}); err == nil {
 			t.Fatalf("reserved client name %q registered as server tool", name)
@@ -246,7 +246,7 @@ func TestToolRegistryReservesClientNamespace(t *testing.T) {
 }
 
 func TestToolRegistryConditionalCleanupCannotRemoveReplacement(t *testing.T) {
-	registry := NewToolRegistry()
+	registry := New()
 	original := &provenanceTool{name: "shared", origin: core.ToolOrigin{Class: core.ToolOriginCustomAgent, ID: "agent"}, binding: "original"}
 	replacement := &provenanceTool{name: "shared", origin: core.ToolOrigin{Class: core.ToolOriginSkill, ID: "skill"}, binding: "replacement"}
 	must.NoErr(t, registry.Register(original))
@@ -266,7 +266,7 @@ func TestToolRegistryConditionalCleanupCannotRemoveReplacement(t *testing.T) {
 }
 
 func TestToolRegistryConditionalCleanupAcceptsIdempotentRefresh(t *testing.T) {
-	registry := NewToolRegistry()
+	registry := New()
 	origin := core.ToolOrigin{Class: core.ToolOriginMCP, ID: "same-owner"}
 	original := &provenanceTool{name: "remote", origin: origin, binding: "stable"}
 	must.NoErr(t, registry.Register(original))

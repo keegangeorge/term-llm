@@ -86,17 +86,18 @@ type ResponsesPromptCacheConfig struct {
 // metadata here. Alias is the friendly name exposed in pickers/completions;
 // ID is the upstream model string sent to the provider.
 type ProviderModelConfig struct {
-	ID                     string              `mapstructure:"id" yaml:"id,omitempty"`
-	Alias                  string              `mapstructure:"alias" yaml:"alias,omitempty"`
-	ContextWindow          int                 `mapstructure:"context_window" yaml:"context_window,omitempty"`
-	MaxOutputTokens        int                 `mapstructure:"max_output_tokens" yaml:"max_output_tokens,omitempty"`
-	ParseReasoning         *bool               `mapstructure:"parse_reasoning" yaml:"parse_reasoning,omitempty"`
-	IncludeReasoning       *bool               `mapstructure:"include_reasoning" yaml:"include_reasoning,omitempty"`
-	ThinkingParam          string              `mapstructure:"thinking_param" yaml:"thinking_param,omitempty"`
-	ReasoningEfforts       []string            `mapstructure:"reasoning_efforts" yaml:"reasoning_efforts,omitempty"`
-	DefaultReasoningEffort string              `mapstructure:"default_reasoning_effort" yaml:"default_reasoning_effort,omitempty"`
-	VisionVia              string              `mapstructure:"vision_via" yaml:"vision_via,omitempty"`
-	StallGuard             *StallGuardOverride `mapstructure:"stall_guard" yaml:"stall_guard,omitempty"`
+	ID                     string                 `mapstructure:"id" yaml:"id,omitempty"`
+	Alias                  string                 `mapstructure:"alias" yaml:"alias,omitempty"`
+	ContextWindow          int                    `mapstructure:"context_window" yaml:"context_window,omitempty"`
+	MaxOutputTokens        int                    `mapstructure:"max_output_tokens" yaml:"max_output_tokens,omitempty"`
+	ParseReasoning         *bool                  `mapstructure:"parse_reasoning" yaml:"parse_reasoning,omitempty"`
+	IncludeReasoning       *bool                  `mapstructure:"include_reasoning" yaml:"include_reasoning,omitempty"`
+	ThinkingParam          string                 `mapstructure:"thinking_param" yaml:"thinking_param,omitempty"`
+	ReasoningEfforts       []string               `mapstructure:"reasoning_efforts" yaml:"reasoning_efforts,omitempty"`
+	DefaultReasoningEffort string                 `mapstructure:"default_reasoning_effort" yaml:"default_reasoning_effort,omitempty"`
+	VisionVia              string                 `mapstructure:"vision_via" yaml:"vision_via,omitempty"`
+	StallGuard             *StallGuardOverride    `mapstructure:"stall_guard" yaml:"stall_guard,omitempty"`
+	OnRefusal              *RefusalHandoverConfig `mapstructure:"on_refusal" yaml:"on_refusal,omitempty"`
 }
 
 func (m ProviderModelConfig) DisplayName() string {
@@ -114,33 +115,34 @@ type ProviderConfig struct {
 	Account     string `mapstructure:"account"`
 	DisplayName string `mapstructure:"display_name"`
 
-	Proxy                     *ProviderProxyConfig  `mapstructure:"proxy" yaml:"proxy,omitempty"`
-	ProxyBinding, ProxyBills  string                `mapstructure:"-" yaml:"-"` // Runtime route or fail-closed transport gate, and its profile's billing class.
-	proxyRouteMissing         bool                  `mapstructure:"-" yaml:"-"` // Bound to the fail-closed endpoint instead of an advertised route.
-	APIKey                    string                `mapstructure:"api_key"`
-	Model                     string                `mapstructure:"model"`
-	FastModel                 string                `mapstructure:"fast_model"`                  // Lightweight model for control-plane tasks
-	FastProvider              string                `mapstructure:"fast_provider"`               // Optional provider key override for FastModel
-	ServiceTier               string                `mapstructure:"service_tier"`                // Optional service tier: "fast"/"priority", "ultrafast" (ChatGPT) or "flex" (Gemini)
-	AllowedModels             []string              `mapstructure:"allowed_models"`              // Enforced model allowlist; empty means unrestricted
-	Models                    []string              `mapstructure:"models"`                      // Available model names/aliases for autocomplete
-	ModelConfigs              []ProviderModelConfig `mapstructure:"-"`                           // Metadata for object entries in models
-	Reasoning                 string                `mapstructure:"reasoning"`                   // "auto"/empty, "enabled", or "disabled" for suffix-based reasoning efforts
-	Credentials               string                `mapstructure:"credentials"`                 // Provider-specific credential mode (for example "api_key" or "claude")
-	Env                       map[string]string     `mapstructure:"env"`                         // Extra subprocess env vars for providers that shell out (e.g. claude-bin)
-	Headers                   map[string]string     `mapstructure:"headers"`                     // Extra endpoint-scoped HTTP headers for term-llm-owned transports (values support ${ENV}, $(), op://, file://)
-	EnableHooks               bool                  `mapstructure:"enable_hooks"`                // Opt in to Claude Code hooks for claude-bin (disabled by default)
-	Safe                      *bool                 `mapstructure:"safe"`                        // agy-bin only: deprecated; ACP is always used
-	ThinkingSummaries         *bool                 `mapstructure:"thinking_summaries"`          // claude-bin: nil streams Claude's thinking summaries; false opts out
-	UseWebSocket              bool                  `mapstructure:"use_websocket"`               // Enable Responses-over-WebSocket for providers that support it
-	Enabled                   *bool                 `mapstructure:"enabled"`                     // false disables the provider even when credentials are detected; nil means enabled
-	UsePreviousResponseID     *bool                 `mapstructure:"use_previous_response_id"`    // OpenAI Responses: nil defaults to server-state continuation
-	RequestEncryptedReasoning *bool                 `mapstructure:"request_encrypted_reasoning"` // OpenAI Responses: nil defaults to requesting encrypted reasoning for replay
-	Responses                 ResponsesConfig       `mapstructure:"responses"`                   // Advanced Responses API execution controls
-	FileUpload                *FileUploadConfig     `mapstructure:"file_upload"`                 // Optional upload/native-file support overrides
-	VisionVia                 string                `mapstructure:"vision_via"`                  // Optional provider:model route for indirect image understanding
-	StallGuard                *StallGuardOverride   `mapstructure:"stall_guard"`                 // Opt-in stall recovery; see stall_guard.go
-	PromptCacheKeepalive      *PromptCacheKeepalive `mapstructure:"prompt_cache_keepalive"`      // Overrides fields of the global setting
+	Proxy                     *ProviderProxyConfig   `mapstructure:"proxy" yaml:"proxy,omitempty"`
+	ProxyBinding, ProxyBills  string                 `mapstructure:"-" yaml:"-"` // Runtime route or fail-closed transport gate, and its profile's billing class.
+	proxyRouteMissing         bool                   `mapstructure:"-" yaml:"-"` // Bound to the fail-closed endpoint instead of an advertised route.
+	APIKey                    string                 `mapstructure:"api_key"`
+	Model                     string                 `mapstructure:"model"`
+	FastModel                 string                 `mapstructure:"fast_model"`                  // Lightweight model for control-plane tasks
+	FastProvider              string                 `mapstructure:"fast_provider"`               // Optional provider key override for FastModel
+	ServiceTier               string                 `mapstructure:"service_tier"`                // Optional service tier: "fast"/"priority", "ultrafast" (ChatGPT) or "flex" (Gemini)
+	AllowedModels             []string               `mapstructure:"allowed_models"`              // Enforced model allowlist; empty means unrestricted
+	Models                    []string               `mapstructure:"models"`                      // Available model names/aliases for autocomplete
+	ModelConfigs              []ProviderModelConfig  `mapstructure:"-"`                           // Metadata for object entries in models
+	Reasoning                 string                 `mapstructure:"reasoning"`                   // "auto"/empty, "enabled", or "disabled" for suffix-based reasoning efforts
+	Credentials               string                 `mapstructure:"credentials"`                 // Provider-specific credential mode (for example "api_key" or "claude")
+	Env                       map[string]string      `mapstructure:"env"`                         // Extra subprocess env vars for providers that shell out (e.g. claude-bin)
+	Headers                   map[string]string      `mapstructure:"headers"`                     // Extra endpoint-scoped HTTP headers for term-llm-owned transports (values support ${ENV}, $(), op://, file://)
+	EnableHooks               bool                   `mapstructure:"enable_hooks"`                // Opt in to Claude Code hooks for claude-bin (disabled by default)
+	Safe                      *bool                  `mapstructure:"safe"`                        // agy-bin only: deprecated; ACP is always used
+	ThinkingSummaries         *bool                  `mapstructure:"thinking_summaries"`          // claude-bin: nil streams Claude's thinking summaries; false opts out
+	UseWebSocket              bool                   `mapstructure:"use_websocket"`               // Enable Responses-over-WebSocket for providers that support it
+	Enabled                   *bool                  `mapstructure:"enabled"`                     // false disables the provider even when credentials are detected; nil means enabled
+	UsePreviousResponseID     *bool                  `mapstructure:"use_previous_response_id"`    // OpenAI Responses: nil defaults to server-state continuation
+	RequestEncryptedReasoning *bool                  `mapstructure:"request_encrypted_reasoning"` // OpenAI Responses: nil defaults to requesting encrypted reasoning for replay
+	Responses                 ResponsesConfig        `mapstructure:"responses"`                   // Advanced Responses API execution controls
+	FileUpload                *FileUploadConfig      `mapstructure:"file_upload"`                 // Optional upload/native-file support overrides
+	VisionVia                 string                 `mapstructure:"vision_via"`                  // Optional provider:model route for indirect image understanding
+	StallGuard                *StallGuardOverride    `mapstructure:"stall_guard"`                 // Opt-in stall recovery; see stall_guard.go
+	OnRefusal                 *RefusalHandoverConfig `mapstructure:"on_refusal"`                  // Handover targets on safety refusals; see on_refusal.go
+	PromptCacheKeepalive      *PromptCacheKeepalive  `mapstructure:"prompt_cache_keepalive"`      // Overrides fields of the global setting
 
 	UseNativeSearch *bool `mapstructure:"use_native_search"` // Search behavior: nil means auto (use native if available)
 

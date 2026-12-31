@@ -127,7 +127,10 @@ func (f *telegramReplyFinalizer) awaitStream(ctx, streamCtx context.Context, tic
 				return f.finishInterrupt(streamCtx)
 			}
 			return f.finishStream(ctx, streamCtx, err)
+		case <-f.noticePing:
+			f.flushRefusalNotices()
 		case <-ticks:
+			f.flushRefusalNotices()
 			snapshot := f.events.Snapshot()
 			f.presentation.renderTick(snapshot.Text, snapshot.ToolDisplay, snapshot.Phase)
 		case <-streamCtx.Done():

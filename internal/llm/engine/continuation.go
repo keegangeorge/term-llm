@@ -42,7 +42,7 @@ func (e *Engine) restoreStreamRequest(req core.Request) (core.Request, error) {
 			return core.Request{}, core.ErrPersistentRestart
 		}
 		if len(resume.ProviderState) > 0 {
-			if importer, ok := e.provider.(core.ProviderStateImporter); ok {
+			if importer, ok := e.currentProvider().(core.ProviderStateImporter); ok {
 				if err := importer.ImportProviderState(resume.ProviderState); err != nil {
 					return core.Request{}, fmt.Errorf("restore provider continuation: %w", err)
 				}
@@ -78,7 +78,7 @@ func (e *Engine) suspend(ctx context.Context, req core.Request, turn int, pendin
 	if len(metrics) > 0 {
 		state.PendingMetrics = metrics[0]
 	}
-	if exporter, ok := e.provider.(core.ProviderStateExporter); ok {
+	if exporter, ok := e.currentProvider().(core.ProviderStateExporter); ok {
 		state.ProviderState, _ = exporter.ExportProviderState()
 	}
 	// Freeze a private, serializable copy before relinquishing the producer. A

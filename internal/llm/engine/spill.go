@@ -19,7 +19,7 @@ func (e *Engine) SetSessionScratch(enabled bool, saveText SpillTextSaver) {
 	}
 	e.callbackMu.Lock()
 	defer e.callbackMu.Unlock()
-	if !enabled || core.ProviderDisablesSessionScratch(e.provider) {
+	if !enabled || core.ProviderDisablesSessionScratch(e.currentProvider()) {
 		e.sessionScratchEnabled = false
 		e.spillTextSaver = nil
 		return
@@ -37,7 +37,7 @@ func (e *Engine) SessionScratchEnabled() bool {
 	e.callbackMu.RLock()
 	enabled := e.sessionScratchEnabled
 	e.callbackMu.RUnlock()
-	return enabled && !core.ProviderDisablesSessionScratch(e.provider)
+	return enabled && !core.ProviderDisablesSessionScratch(e.currentProvider())
 }
 
 func (e *Engine) autoSpillPolicyForCall(ctx context.Context, toolName string) (core.AutoSpillPolicy, bool) {
@@ -47,7 +47,7 @@ func (e *Engine) autoSpillPolicyForCall(ctx context.Context, toolName string) (c
 	if toolName != "shell" && toolName != core.ReadURLToolName {
 		return core.AutoSpillPolicy{}, false
 	}
-	if core.ProviderDisablesSessionScratch(e.provider) {
+	if core.ProviderDisablesSessionScratch(e.currentProvider()) {
 		return core.AutoSpillPolicy{}, false
 	}
 	e.callbackMu.RLock()

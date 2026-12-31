@@ -20,6 +20,7 @@ import (
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/swarm"
+	"github.com/term-llm/term-llm/internal/tools/agentdto"
 	"github.com/term-llm/term-llm/internal/tools/agentpolicy"
 	"github.com/term-llm/term-llm/internal/tools/agentrun"
 	"github.com/term-llm/term-llm/internal/tools/agentwait"
@@ -66,6 +67,7 @@ type agentEntry struct {
 	wake                func(string)
 	manager             *agentManager
 	terminalUnsaved     bool
+	minHandoverSeq      int
 	label               agentpolicy.LabelSync // pending label write; guarded separately
 }
 
@@ -166,6 +168,7 @@ func (m *agentManager) startWithMember(ctx context.Context, name, prompt, reques
 	if resume {
 		e.prior = &existing
 		e.instructions = instructions
+		e.minHandoverSeq = agentdto.NextMessageSequence(ctx, m.store, id)
 		if existing.CollectedAt.IsZero() {
 			e.media = append([]core.MediaArtifact(nil), existing.Media...)
 			e.record.Media = append([]core.MediaArtifact(nil), existing.Media...)
@@ -568,6 +571,7 @@ func (m *agentManager) output(ctx context.Context, record session.AgentRun, e *a
 	if e == nil {
 		var payload SpawnAgentResult
 		if json.Unmarshal([]byte(out.Content), &payload) == nil {
+			payload.ModelHandover = m.resolveModelHandover(ctx, record, nil, nil)
 			applyReceiptPolicy(&payload)
 			out.Content = marshalAgentResult(payload)
 		}
@@ -603,6 +607,8 @@ func (m *agentManager) output(ctx context.Context, record session.AgentRun, e *a
 			payload.Next = "the agent did not start; call spawn_agent again"
 		}
 		out.IsError = true
+	} else {
+		payload.ModelHandover = m.resolveModelHandover(ctx, record, e, result.ModelHandover)
 	}
 	if record.Status == "queued" || record.Status == "running" || record.Status == "awaiting_approval" {
 		payload.Duration = time.Since(started).Milliseconds()
@@ -616,6 +622,33 @@ func (m *agentManager) output(ctx context.Context, record session.AgentRun, e *a
 	out.Content = marshalAgentResult(payload)
 	out.Media = core.NormalizeMedia(media, nil)
 	return out
+}
+
+func (m *agentManager) resolveModelHandover(ctx context.Context, record session.AgentRun, e *agentEntry, fallback *ModelHandover) *ModelHandover {
+	if !record.Started || record.Status == "queued" {
+		return nil
+	}
+	minSeq := -1
+	entry := e
+	if entry == nil && record.ID != "" {
+		if value, ok := processAgentEntries.Load(record.ID); ok {
+			entry = value.(*agentEntry)
+		}
+	}
+	if entry != nil {
+		entry.manager.mu.Lock()
+		if entry.record.RunGeneration == record.RunGeneration {
+			minSeq = entry.minHandoverSeq
+			if fallback == nil {
+				fallback = entry.result.ModelHandover
+			}
+		}
+		entry.manager.mu.Unlock()
+	}
+	if fallback != nil {
+		return fallback.Clone()
+	}
+	return agentdto.LatestModelHandover(ctx, m.store, record, minSeq)
 }
 
 func marshalAgentResult(result SpawnAgentResult) string {

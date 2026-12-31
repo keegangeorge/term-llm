@@ -131,7 +131,7 @@ throw Error('unknown topic should throw');`)
 		t.Fatalf("swarm help has an unterminated example: %s", help)
 	}
 	assertSwarmJSON(t, startSwarmTestCell(t, host, example), receipt)
-	host.requireRequests(t, `{"agents":[{"agent":"developer","prompt":"Suggest one edge case to test.","count":2}]}`)
+	host.requireRequests(t, `{"agents":[{"name":"in1","agent":"developer","prompt":"List untested input edge cases. Post any that need an error-path test to err1."},{"name":"err1","agent":"developer","prompt":"List untested error paths. Include any that in1 posts to you."}]}`)
 }
 
 func TestSwarmBridgeRejectionReason(t *testing.T) {

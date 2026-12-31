@@ -43,6 +43,10 @@ func (s *serveServer) idleContextBrowserRequest(r *http.Request) bool {
 // prepareAdmittedRunHistory runs under the runtime lock after successful
 // response admission and setup, before any provider checkpoint is restored.
 func (rt *serveRuntime) prepareAdmittedRunHistory(ctx context.Context, spec *serveRunSpec, req *core.Request, input []core.Message) (serveRunHistoryPreparation, error) {
+	input, err := rt.keepRecordedSwitches(ctx, *spec, req.SessionID, input)
+	if err != nil {
+		return serveRunHistoryPreparation{}, err
+	}
 	prepared, rowID, err := rt.tryIdleContext(ctx, *spec, req, input, time.Now())
 	if err != nil {
 		return serveRunHistoryPreparation{}, fmt.Errorf("%w: save idle context: %w", errServeSessionPersistence, err)
@@ -86,14 +90,14 @@ func (rt *serveRuntime) canApplyIdleContext(ctx context.Context, run *responseRu
 	if !spec.stateful || !spec.persisted || spec.replaceHistory || spec.batchInitial || req.Resume != nil || !wire.IdleContextHumanInput(input) {
 		return false
 	}
-	if rt.platform != "web" || rt.sessionMeta == nil || rt.sessionMeta.IsSubagent || rt.borrowedEngine || rt.admittedActivity.Load() > 0 || rt.swapCandidate.Load() || !rt.historyPersisted || rt.provider == nil || rt.engine == nil {
+	if rt.platform != "web" || rt.sessionMeta == nil || rt.sessionMeta.IsSubagent || rt.borrowedEngine || rt.admittedActivity.Load() > 0 || rt.swapCandidate.Load() || !rt.historyPersisted || rt.selection().Provider == nil || rt.engine == nil {
 		return false
 	}
-	if rt.provider.Capabilities().ManagesOwnContext {
+	if rt.selection().Provider.Capabilities().ManagesOwnContext {
 		return false
 	}
-	_, resettable := rt.provider.(interface{ ResetConversation() })
-	_, checkpoints := rt.provider.(core.ProviderStateImporter)
+	_, resettable := rt.selection().Provider.(interface{ ResetConversation() })
+	_, checkpoints := rt.selection().Provider.(core.ProviderStateImporter)
 	return resettable || !checkpoints
 }
 

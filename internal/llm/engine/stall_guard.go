@@ -183,7 +183,7 @@ func (e *Engine) reviewStallStop(c *engineTurnCompletion, req *core.Request, rep
 		c.ctx.Err() != nil || e.hasPendingStallGuardSteering() {
 		return 0
 	}
-	provider := configuredProviderKey(e.provider)
+	provider := configuredProviderKey(e.currentProvider())
 	policy := s.options.Policy(provider, req.Model)
 	if policy.MaxNudges <= s.NudgesUsed {
 		return 0

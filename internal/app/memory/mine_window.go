@@ -120,7 +120,7 @@ func (opts MineOptions) recordExtractionSources(ctx context.Context, store *memo
 
 func hasTextEvidence(messages []session.Message) bool {
 	for _, msg := range messages {
-		if !excludedMemoryEvidenceRole(msg.Role) && msg.Role != core.RoleTool && strings.TrimSpace(msg.TextContent) != "" {
+		if !excludedMemoryEvidence(msg) && msg.Role != core.RoleTool && strings.TrimSpace(msg.TextContent) != "" {
 			return true
 		}
 	}

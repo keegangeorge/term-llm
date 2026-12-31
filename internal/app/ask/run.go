@@ -99,8 +99,8 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 	if err != nil {
 		return err
 	}
-	// Apply provider overrides: CLI > agent > config
-	askSelected, askPolicy, err := appruntime.SelectRunModel(ctx, cfg, appruntime.ModelSelectionInput{Agent: agent, CmdProvider: cfg.Ask.Provider, CmdModel: cfg.Ask.Model, ProviderFlag: opts.Provider, Fast: opts.Fast})
+	// Apply provider overrides: CLI > session (on resume) > agent > config
+	askSelected, askPolicy, err := appruntime.SelectRunModel(ctx, cfg, appruntime.ModelSelectionInput{Agent: agent, CmdProvider: cfg.Ask.Provider, CmdModel: cfg.Ask.Model, ProviderFlag: opts.Provider, Fast: opts.Fast, ResumeModel: askResumeModel(resumeSession)})
 	if err != nil {
 		return err
 	}
@@ -120,6 +120,7 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 	}
 	engine := appruntime.NewEngine(provider, cfg)
 	engine.SetSessionRecords(session.EngineRecords(store))
+	defer appruntime.CleanupEngineProvider(engine, provider)
 	defer engine.CloseCodeMode()
 
 	// Set up debug logger if enabled
@@ -345,6 +346,7 @@ func (r *askPreparedRun) run(ctx context.Context, opts Options, deps Dependencie
 		persistenceCallbacks.WrapOutputTool(outputContext)
 	}
 	askPersistence := persistenceCallbacks.Persistence
+	runtimeSwitchCallback := persistenceCallbacks.RuntimeSwitch
 	responseCompletedCallback := persistenceCallbacks.ResponseCompleted
 	turnCompletedCallback := persistenceCallbacks.TurnCompleted
 	persistSyntheticUserMessage := persistenceCallbacks.SyntheticUser
@@ -441,6 +443,7 @@ func (r *askPreparedRun) run(ctx context.Context, opts Options, deps Dependencie
 		IncludeConfiguredTools:    &includeConfiguredTools,
 		EnableToolDiscovery:       req.EnableToolDiscovery,
 		OnAssistantSnapshot:       assistantSnapshotCallback,
+		OnRuntimeSwitch:           runtimeSwitchCallback,
 		OnResponseCompleted:       responseCompletedCallback,
 		OnTurnCompleted:           turnCompletedCallback,
 		OnCompaction:              compactionCallback,
@@ -475,7 +478,7 @@ func (r *askPreparedRun) run(ctx context.Context, opts Options, deps Dependencie
 		var captureOutput func(string) error
 		if outputTool != nil {
 			captureOutput = func(text string) error {
-				return EnsureOutputToolCaptured(ctx, provider, engine.Tools(), outputContext.request(), outputTool, text)
+				return EnsureOutputToolCaptured(ctx, activeAskProvider(engine, provider), engine.Tools(), outputContext.request(), outputTool, text)
 			}
 		}
 		execution, err = (&askProgressiveExecution{
@@ -503,7 +506,7 @@ func (r *askPreparedRun) run(ctx context.Context, opts Options, deps Dependencie
 
 	return (&askFinalization{
 		ctx: ctx, stderr: deps.Stderr, collector: collector, outputTool: outputTool, outputRequest: outputContext.request,
-		progressive: opts.Progressive, progressiveResult: execution.progressive, provider: provider, engine: engine,
+		progressive: opts.Progressive, progressiveResult: execution.progressive, provider: activeAskProvider(engine, provider), engine: engine,
 		store: store, session: sess, agent: agent, json: opts.JSON, jsonEmit: jsonEmit, stats: execution.stats,
 		jsonTotalTokens: execution.jsonTotalTokens, jsonFinalPending: execution.jsonFinalPending, compactionUsages: &compactionUsages,
 		showStats: opts.ShowStats, config: cfg,

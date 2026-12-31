@@ -40,7 +40,7 @@ func (rt *serveRuntime) prepareCompaction(ctx context.Context, sessionID string)
 		return nil, errServeSessionBusy
 	}
 	prepared := &preparedSessionCompaction{rt: rt}
-	if rt.provider == nil || rt.store == nil || strings.TrimSpace(sessionID) == "" {
+	if rt.selection().Provider == nil || rt.store == nil || strings.TrimSpace(sessionID) == "" {
 		prepared.release()
 		return nil, errServeCompactionUnavailable
 	}
@@ -67,7 +67,7 @@ func (rt *serveRuntime) prepareCompaction(ctx context.Context, sessionID string)
 		return nil, errServeCompactionTooSmall
 	}
 
-	model := strings.TrimSpace(rt.defaultModel)
+	model := strings.TrimSpace(rt.selection().Model)
 	if model == "" && rt.sessionMeta != nil {
 		model = strings.TrimSpace(rt.sessionMeta.Model)
 	}
@@ -84,7 +84,7 @@ func helperCompactionConfig(rt *serveRuntime, model string) engine.CompactionCon
 		config.IndirectVision, config.InputLimit = rt.engine.IndirectVision(), rt.engine.InputLimit()
 	}
 	if config.InputLimit <= 0 {
-		config.InputLimit = max(0, llm.HelperInputLimitForProviderModel(rt.providerKey, model))
+		config.InputLimit = max(0, llm.HelperInputLimitForProviderModel(rt.selection().Key, model))
 	}
 	return config
 }
@@ -99,7 +99,7 @@ func (p *preparedSessionCompaction) execute(ctx context.Context) (*engine.Compac
 	rt := p.rt
 	// Providers that own their context (claude-bin) compact natively in place;
 	// term-llm's transcript is left untouched.
-	if native, ok, err := llm.NativeCompact(ctx, rt.provider, core.NativeCompactRequest{SystemPrompt: p.systemPrompt, Model: p.model}); ok {
+	if native, ok, err := llm.NativeCompact(ctx, rt.selection().Provider, core.NativeCompactRequest{SystemPrompt: p.systemPrompt, Model: p.model}); ok {
 		if err != nil {
 			return nil, fmt.Errorf("compress conversation: %w", err)
 		}
@@ -107,7 +107,7 @@ func (p *preparedSessionCompaction) execute(ctx context.Context) (*engine.Compac
 		return nil, nil
 	}
 	isolated := func() (*engine.CompactionResult, error) {
-		return llm.SoftCompact(ctx, rt.provider, p.model, p.systemPrompt, p.history, p.config)
+		return llm.SoftCompact(ctx, rt.selection().Provider, p.model, p.systemPrompt, p.history, p.config)
 	}
 	var result *engine.CompactionResult
 	var err error
@@ -136,7 +136,7 @@ func (p *preparedSessionCompaction) execute(ctx context.Context) (*engine.Compac
 	}
 	// SQLite invalidates durable checkpoints with the transcript rewrite;
 	// the provider instance still needs to forget its live continuation.
-	if resetter, ok := rt.provider.(interface{ ResetConversation() }); ok {
+	if resetter, ok := rt.selection().Provider.(interface{ ResetConversation() }); ok {
 		resetter.ResetConversation()
 	}
 	rt.installCompactedHistory(updated, refreshed, result)

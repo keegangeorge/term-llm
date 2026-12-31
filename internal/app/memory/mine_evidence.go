@@ -8,8 +8,8 @@ import (
 	"github.com/term-llm/term-llm/internal/session"
 )
 
-func excludedMemoryEvidenceRole(role core.Role) bool {
-	return role == core.RoleSystem || role == core.RoleDeveloper || role == core.RoleEvent
+func excludedMemoryEvidence(msg session.Message) bool {
+	return msg.CompactionTail || msg.Role == core.RoleSystem || msg.Role == core.RoleDeveloper || msg.Role == core.RoleEvent
 }
 func (opts MineOptions) loadMessagesForMining(ctx context.Context, store session.Store, candidate memoryMineCandidate, offset int, taxonomyMap string) (memoryMineLoadResult, error) {
 	remaining := opts.MaxMessages
@@ -48,7 +48,7 @@ func (opts MineOptions) loadMessagesForMining(ctx context.Context, store session
 				currentSeq = nextSeq
 				continue
 			}
-			if excludedMemoryEvidenceRole(msg.Role) {
+			if excludedMemoryEvidence(msg) {
 				currentSeq = nextSeq
 				continue
 			}
@@ -113,7 +113,7 @@ func buildTranscript(messages []session.Message) []transcriptMessage {
 	out := make([]transcriptMessage, 0, len(messages))
 
 	for _, msg := range messages {
-		if excludedMemoryEvidenceRole(msg.Role) {
+		if excludedMemoryEvidence(msg) {
 			continue
 		}
 		entry := transcriptMessage{Role: string(msg.Role)}

@@ -594,6 +594,7 @@ func chatRuntimeCleanup(engine *engine.Engine, spawnRunner *appserve.SpawnAgentR
 	return func() {
 		cleanupOnce.Do(func() {
 			engine.CloseCodeMode()
+			runtime.CleanupEngineProvider(engine, nil)
 			if spawnRunner != nil {
 				appserve.ShutdownSpawnAgentRunner(spawnRunner)
 			}

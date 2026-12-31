@@ -53,6 +53,38 @@ type SpawnAgentResult struct {
 	InterventionDisposition string `json:"intervention_disposition,omitempty"`
 	// CancelledByUser separates a human stop from an execution failure.
 	CancelledByUser bool `json:"cancelled_by_user,omitempty"`
+	// ModelHandover reports a refusal-triggered model switch during this child
+	// run so the parent knows which model answered.
+	ModelHandover *ModelHandover `json:"model_handover,omitempty"`
+}
+
+// ModelHandoverRefusal is the safe refusal summary exposed to a parent model.
+// The provider's detailed message is intentionally omitted.
+type ModelHandoverRefusal struct {
+	Type string `json:"type,omitempty"`
+	Code string `json:"code,omitempty"`
+}
+
+// ModelHandover reports a provider-refusal model change during a child run.
+type ModelHandover struct {
+	FromProvider string                `json:"from_provider,omitempty"`
+	FromModel    string                `json:"from_model,omitempty"`
+	ToProvider   string                `json:"to_provider,omitempty"`
+	ToModel      string                `json:"to_model,omitempty"`
+	Refusal      *ModelHandoverRefusal `json:"refusal,omitempty"`
+}
+
+// Clone returns a deep copy of h, or nil when h is nil.
+func (h *ModelHandover) Clone() *ModelHandover {
+	if h == nil {
+		return nil
+	}
+	cp := *h
+	if h.Refusal != nil {
+		refusal := *h.Refusal
+		cp.Refusal = &refusal
+	}
+	return &cp
 }
 
 // Interventions carry a delivery disposition because queue acceptance is not
@@ -96,4 +128,5 @@ type RunResult struct {
 	Interventions           []string
 	InterventionDisposition string
 	CancelledByUser         bool
+	ModelHandover           *ModelHandover
 }

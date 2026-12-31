@@ -65,7 +65,7 @@ func (d *serveLiveDelegator) Run(ctx context.Context, request live.DelegationReq
 		return err
 	}
 	message := core.ExpandedUserText(strings.TrimSpace(request.Input), live.DelegationPrompt(request.Input, request.TranscriptDelta))
-	message = d.maybeAttachLiveHandover(ctx, runtime, sessionID, request.ID, runtime.defaultModel, message)
+	message = d.maybeAttachLiveHandover(ctx, runtime, sessionID, request.ID, runtime.selection().Model, message)
 	// The page tools are read once, so every round of this delegation offers the
 	// same ones; a declaration that changes meanwhile applies to the next.
 	tools := d.pageTools()

@@ -204,6 +204,9 @@ func emitStreamEvent(e *JSONEmitter, ev ui.StreamEvent) error {
 	case ui.StreamEventAttemptDiscard:
 		return e.emit("attempt.discard", map[string]any{"text_deltas": ev.DiscardTextDeltas})
 
+	case ui.StreamEventModelSwitch:
+		return emitModelSwitchEvent(e, ev.ModelSwap)
+
 	case ui.StreamEventRetry:
 		return e.emit("retry", map[string]any{
 			"attempt":      ev.RetryAttempt,

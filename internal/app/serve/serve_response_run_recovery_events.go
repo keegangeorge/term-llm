@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/modelswap"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/tools"
 )
@@ -124,8 +125,18 @@ func (r *responseRun) applyRecoveryResponseSteering(event string, payload map[st
 }
 
 func (r *responseRun) applyRecoveryResponseAttemptDiscard(event string, payload map[string]any) {
-	kept := r.recoveryMessages[:0]
-	for _, message := range r.recoveryMessages {
+	// Only the current request is provisional. Earlier tool results and the
+	// assistant text leading up to them have already committed.
+	start := 0
+	if turn := responseRunIntValue(payload["provider_turn_index"], 0); turn > 0 {
+		for i, msg := range r.recoveryMessages {
+			if msg.Role == "tool-group" || msg.Role == "assistant" && msg.AssistantSegmentOrdinal < turn {
+				start = i + 1
+			}
+		}
+	}
+	kept := r.recoveryMessages[:start]
+	for _, message := range r.recoveryMessages[start:] {
 		if message.Role == "assistant" || message.Role == "tool-group" || message.Role == "reasoning" {
 			continue
 		}
@@ -171,34 +182,22 @@ func (r *responseRun) applyRecoveryResponseCompaction(event string, payload map[
 }
 
 func (r *responseRun) applyRecoveryResponseModelSwitch(event string, payload map[string]any) {
-	r.closeToolGroupLocked()
-	r.currentAssistant = -1
-	marker := &core.ModelSwapMarker{
-		FromProvider: strings.TrimSpace(stringValue(payload["from_provider"])),
-		FromModel:    strings.TrimSpace(stringValue(payload["from_model"])),
-		FromEffort:   strings.TrimSpace(stringValue(payload["from_reasoning_effort"])),
-		ToProvider:   strings.TrimSpace(stringValue(payload["to_provider"])),
-		ToModel:      strings.TrimSpace(stringValue(payload["to_model"])),
-		ToEffort:     strings.TrimSpace(stringValue(payload["to_reasoning_effort"])),
-		BoundaryID:   strings.TrimSpace(stringValue(payload["boundary_id"])),
-		Status:       strings.TrimSpace(stringValue(payload["swap_status"])),
-		Strategy:     strings.TrimSpace(stringValue(payload["swap_strategy"])),
-	}
-	if marker.Status == "" {
-		marker.Status = "succeeded"
-	}
-	content := strings.TrimSpace(stringValue(payload["message"]))
-	if content == "" && marker.FromModel != "" && marker.ToModel != "" {
-		content = core.FormatModelSwapMarker(*marker)
-	}
-	if content != "" && marker.FromModel != "" && marker.ToModel != "" {
-		marker.DisplayText = content
+	marker := modelswap.MarkerFromEvent(payload)
+	if content := marker.DisplayText; content != "" && marker.ToModel != "" {
+		for i := range r.recoveryMessages {
+			if saved := r.recoveryMessages[i].ModelSwap; saved != nil && marker.BoundaryID != "" && saved.BoundaryID == marker.BoundaryID {
+				r.recoveryMessages[i].ModelSwap, r.recoveryMessages[i].Content = &marker, []byte(content)
+				return
+			}
+		}
+		r.closeToolGroupLocked()
+		r.currentAssistant = -1
 		r.recoveryMessages = append(r.recoveryMessages, responseRunRecoveryMessage{
 			ID:            r.nextRecoveryMessageIDLocked("model_switch"),
 			Role:          "model-swap",
 			Content:       []byte(content),
 			Created:       time.Now().UnixMilli(),
-			ModelSwap:     marker,
+			ModelSwap:     &marker,
 			EventSequence: responseRunInt64Value(payload["sequence_number"], 0),
 		})
 	}

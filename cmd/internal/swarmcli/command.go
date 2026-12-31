@@ -15,7 +15,7 @@ func New(run func(*cobra.Command, swarm.Options) error, addProvider func(*cobra.
 	var tools string
 	cmd := &cobra.Command{
 		Use:   "swarm [@agent] <prompt>",
-		Short: "Run multiple agents with optional shared coordination tools",
+		Short: "Run multiple agents with shared coordination tools",
 		Long: `Run parallel workers with a shared prompt (default agent: @developer),
 or supply a JavaScript manifest as the sole positional argument. Use -p
 provider:model to override the agent model unless a manifest entry sets its own.
@@ -40,7 +40,7 @@ Use -- before a prompt that would otherwise look like an agent or manifest.`,
 	cmd.Flags().StringArrayVar(&flags.ReadDirs, "read-dir", nil, "Allow file reads in a directory for all workers (repeatable)")
 	cmd.Flags().StringArrayVar(&flags.WriteDirs, "write-dir", nil, "Allow file edits in a directory for all workers (repeatable)")
 	cmd.Flags().BoolVar(&flags.JSON, "json", false, "Write one JSON result per line")
-	cmd.Flags().StringVar(&tools, "swarm-tools", "", "Override swarm tools with comma-separated names or 'none'")
+	cmd.Flags().StringVar(&tools, "swarm-tools", "", "Use only these comma-separated swarm tools, or 'none' (default: the shared board plus manifest tools)")
 	return cmd
 }
 

@@ -291,6 +291,9 @@ type Request struct {
 	// state. Stateful providers should avoid resuming an existing session and must
 	// not update their stored session boundary.
 	Ephemeral bool
+	// RefusalHandoverUsed carries the one-hop limit through a reload or a
+	// host-driven follow-up stream within the same run, not a new user turn.
+	RefusalHandoverUsed bool `json:",omitempty"`
 	// IncludeDeveloperInContinuation keeps a developer policy immediately before
 	// the latest user turn when building a server-state continuation suffix.
 	IncludeDeveloperInContinuation bool

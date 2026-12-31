@@ -302,12 +302,16 @@ type Event struct {
 	// originate outside the engine loop and carry no turn identity.
 	ProviderTurnIndex          int
 	ProviderTurnIndexSet       bool
-	Model                      string // For EventModelSwitch: request model applied at provider-turn boundary
-	ReasoningEffort            string // For EventModelSwitch: request reasoning effort applied at provider-turn boundary
-	PreviousModel              string // For EventModelSwitch: request model used by the preceding provider turn
-	PreviousReasoningEffort    string // For EventModelSwitch: request reasoning effort used by the preceding provider turn
-	ModelSwitchBoundaryID      string // For EventModelSwitch: stable identity shared by live and durable transcript markers
-	SteeringID                 string // For EventSteering: stable ID for matching queued steering in the UI
+	Provider                   string        // For EventModelSwitch: provider key applied at switch (empty on same-provider switches)
+	Model                      string        // For EventModelSwitch: request model applied at provider-turn boundary
+	ReasoningEffort            string        // For EventModelSwitch: request reasoning effort applied at provider-turn boundary
+	ProviderName               string        // For EventModelSwitch: display name of Provider, as usage is logged under
+	PreviousProvider           string        // For EventModelSwitch: provider key used before switch (empty on same-provider switches)
+	PreviousModel              string        // For EventModelSwitch: request model used by the preceding provider turn
+	PreviousReasoningEffort    string        // For EventModelSwitch: request reasoning effort used by the preceding provider turn
+	ModelSwitchBoundaryID      string        // For EventModelSwitch: stable identity shared by live and durable transcript markers
+	Refusal                    *RefusalError // For EventModelSwitch: refusal that triggered handover, when applicable
+	SteeringID                 string        // For EventSteering: stable ID for matching queued steering in the UI
 	SteeringStatus             SteeringStatus
 	Message                    Message       // For EventSteering: structured user message including attachments
 	ReasoningItemID            string        // For EventReasoningDelta: reasoning item ID

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/app/serve/authorship"
+	"github.com/term-llm/term-llm/internal/app/serve/modelswap"
 	"github.com/term-llm/term-llm/internal/app/serve/wire"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
@@ -32,7 +33,7 @@ func (s *serveServer) claimUIFollowUp(ctx context.Context, rFirstParty, recoverU
 	history := copyLLMMessageSlice(rt.history)
 	rt.mu.Unlock()
 	trailing := len(history)
-	for trailing > 0 && history[trailing-1].Role == core.RoleUser && !core.HasPartType(history[trailing-1].Parts, core.PartJobNotification) {
+	for trailing > 0 && (modelswap.IsMarker(history[trailing-1]) || history[trailing-1].Role == core.RoleUser && !core.HasPartType(history[trailing-1].Parts, core.PartJobNotification)) {
 		trailing--
 	}
 	found := make(map[string]bool, len(ids))

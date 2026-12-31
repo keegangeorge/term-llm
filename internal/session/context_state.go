@@ -10,6 +10,7 @@ import (
 
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
+	"github.com/term-llm/term-llm/internal/llm/engine/refusalhandover"
 	"github.com/term-llm/term-llm/internal/session/compactiondb"
 	"github.com/term-llm/term-llm/internal/session/transcriptprefix"
 )
@@ -142,6 +143,13 @@ func ApplyCompaction(ctx context.Context, store Store, sess *Session, full []Mes
 	return applyCompaction(ctx, store, sess, full, replaced, result, true, func(ctx context.Context, target *Session, rows []Message, routing string) error {
 		return compactMessagesWithCacheRoutingID(ctx, store, target.ID, rows, routing)
 	})
+}
+
+// StageCompaction returns the rows that ApplyCompaction would store in place of
+// active, without storing them.
+func StageCompaction(sessionID string, active []Message, result *engine.CompactionResult) []Message {
+	rows, _, _, _ := applyCompaction(context.Background(), nil, &Session{ID: sessionID}, nil, active, result, false, nil)
+	return rows
 }
 
 // applyCompaction keeps the path notes and skill instructions in replaced.
@@ -384,7 +392,7 @@ func LLMActiveMessages(messages []Message, activeStart int, systemPrompt string)
 	for i := range messages {
 		out = append(out, messages[i].ToLLMMessage())
 	}
-	return core.FilterConversationMessages(compactiondb.WithSystemPrompt(out, systemPrompt))
+	return refusalhandover.ProviderHistory(compactiondb.WithSystemPrompt(out, systemPrompt))
 }
 
 func retainedDeveloperContextKey(message Message) string {

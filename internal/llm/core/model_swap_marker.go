@@ -1,30 +1,98 @@
 package core
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 const ModelSwapEventType = "model_swap"
+
+// Outcomes of a switch. Older markers have no status and record a switch that
+// took effect. Only ModelSwapSucceeded changes the session's model.
+const (
+	ModelSwapStarted     = "started"
+	ModelSwapSucceeded   = "succeeded"
+	ModelSwapFailed      = "failed"
+	ModelSwapCancelled   = "cancelled"
+	ModelSwapInterrupted = "interrupted"
+)
+
+// RefusalDetails is the display-safe reason for a provider-initiated refusal.
+// It contains no request body or provider transport state.
+type RefusalDetails struct {
+	Type    string `json:"type,omitempty"`
+	Code    string `json:"code,omitempty"`
+	Message string `json:"message,omitempty"`
+}
 
 // ModelSwapMarker is a durable non-LLM transcript event describing a provider
 // or model switch. Store/render layers may persist this, but provider request
 // builders must filter RoleEvent messages before sending context to an LLM.
 type ModelSwapMarker struct {
-	Type         string `json:"type"`
-	FromProvider string `json:"from_provider,omitempty"`
-	FromModel    string `json:"from_model,omitempty"`
-	FromEffort   string `json:"from_effort,omitempty"`
-	FromAgent    string `json:"from_agent,omitempty"`
-	ToProvider   string `json:"to_provider,omitempty"`
-	ToModel      string `json:"to_model,omitempty"`
-	ToEffort     string `json:"to_effort,omitempty"`
-	ToAgent      string `json:"to_agent,omitempty"`
-	Strategy     string `json:"strategy,omitempty"`
-	Status       string `json:"status,omitempty"`
-	BoundaryID   string `json:"boundary_id,omitempty"`
-	DisplayText  string `json:"display_text,omitempty"`
+	Type         string          `json:"type"`
+	FromProvider string          `json:"from_provider,omitempty"`
+	FromModel    string          `json:"from_model,omitempty"`
+	FromEffort   string          `json:"from_effort,omitempty"`
+	FromAgent    string          `json:"from_agent,omitempty"`
+	ToProvider   string          `json:"to_provider,omitempty"`
+	ToModel      string          `json:"to_model,omitempty"`
+	ToEffort     string          `json:"to_effort,omitempty"`
+	ToAgent      string          `json:"to_agent,omitempty"`
+	Strategy     string          `json:"strategy,omitempty"`
+	Status       string          `json:"status,omitempty"`
+	BoundaryID   string          `json:"boundary_id,omitempty"`
+	DisplayText  string          `json:"display_text,omitempty"`
+	Refusal      *RefusalDetails `json:"refusal,omitempty"`
+}
+
+// ModelSwapMarker projects a runtime switch identically for live and saved views.
+// Same-provider changes omit the provider on the engine event.
+func (e Event) ModelSwapMarker(fallbackProvider string) ModelSwapMarker {
+	marker := ModelSwapMarker{
+		Type: ModelSwapEventType, BoundaryID: e.ModelSwitchBoundaryID, Status: ModelSwapSucceeded,
+		FromProvider: cmp.Or(e.PreviousProvider, fallbackProvider), FromModel: e.PreviousModel, FromEffort: e.PreviousReasoningEffort,
+		ToProvider: cmp.Or(e.Provider, fallbackProvider), ToModel: cmp.Or(e.Model, e.Text), ToEffort: e.ReasoningEffort,
+	}
+	if r := e.Refusal; r != nil {
+		marker.Strategy = "refusal"
+		marker.Refusal = &RefusalDetails{Type: r.Type, Code: r.Code, Message: r.Explanation}
+	}
+	return marker
+}
+
+func refusalLabel(r *RefusalDetails) string {
+	if r != nil && r.Type != "" {
+		return " (" + r.Type + ")"
+	}
+	return ""
+}
+
+// RefusalNotice is the compact single-line form for notifications.
+func RefusalNotice(marker ModelSwapMarker) string {
+	from := formatProviderModelEffort(marker.FromProvider, marker.FromModel, marker.FromEffort)
+	to := formatProviderModelEffort(marker.ToProvider, marker.ToModel, marker.ToEffort)
+	return fmt.Sprintf("⚠ %s refused this request%s → %s", from, refusalLabel(marker.Refusal), to)
+}
+
+func formatRefusal(from string, r *RefusalDetails) string {
+	text := "⚠ " + from + " refused this request" + refusalLabel(r)
+	explanation := strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) {
+			return ' '
+		}
+		return c
+	}, r.Message)
+	message := []rune(strings.Join(strings.Fields(explanation), " "))
+	if len(message) > 120 {
+		message = append(message[:119], '…')
+	}
+	if len(message) > 0 {
+		text += ": " + string(message)
+	}
+	return text
 }
 
 // ModelSwapEventMessage returns a RoleEvent message suitable for durable
@@ -81,11 +149,14 @@ func FormatModelSwapMarker(marker ModelSwapMarker) string {
 	strategy := strings.TrimSpace(marker.Strategy)
 	status := strings.TrimSpace(marker.Status)
 	switch status {
-	case "failed":
-		return fmt.Sprintf("↔ Model switch failed: %s → %s; restored %s", from, to, from)
-	case "started":
+	case ModelSwapFailed, ModelSwapCancelled, ModelSwapInterrupted:
+		return fmt.Sprintf("↔ Model switch %s: %s → %s; restored %s", status, from, to, from)
+	case ModelSwapStarted:
 		return fmt.Sprintf("↔ Model switch: %s → %s", from, to)
 	default:
+		if marker.Refusal != nil {
+			return fmt.Sprintf("%s\n↔ Model switch: %s → %s (after refusal)", formatRefusal(from, marker.Refusal), from, to)
+		}
 		if strategy == "handover" {
 			return fmt.Sprintf("↔ Model switch: %s → %s (handover)", from, to)
 		}

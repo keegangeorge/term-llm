@@ -31,8 +31,10 @@ func CloneConfig(src *config.Config) *config.Config {
 				pc.ModelConfigs = append([]config.ProviderModelConfig(nil), pc.ModelConfigs...)
 				for i := range pc.ModelConfigs {
 					pc.ModelConfigs[i].ReasoningEfforts = append([]string(nil), pc.ModelConfigs[i].ReasoningEfforts...)
+					pc.ModelConfigs[i].OnRefusal = pc.ModelConfigs[i].OnRefusal.Clone()
 				}
 			}
+			pc.OnRefusal = pc.OnRefusal.Clone()
 			if pc.UseNativeSearch != nil {
 				v := *pc.UseNativeSearch
 				pc.UseNativeSearch = &v

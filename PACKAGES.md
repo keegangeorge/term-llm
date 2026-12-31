@@ -199,7 +199,10 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/llm/core/stream` — provides import-cycle-free event stream, SSE decoding, and typed stream error helpers shared by provider implementations.
 - `internal/llm/debug` — provides the scripted debug provider, structured logs and diagnostics sinks.
 - `internal/llm/engine` — runs the LLM turn loop: steering, compaction, tool execution and turn limits.
+- `internal/llm/engine/interruptclassify` — classifies user messages arriving during an active stream as cancel or steer.
+- `internal/llm/engine/refusalhandover` — implements safety-refusal handover eligibility, replay stripping, and request adaptation for the engine.
 - `internal/llm/engine/swarmcommand` — owns the one-off launch instruction and its placement in the private /swarm conversation.
+- `internal/llm/engine/toolregistry` — stores engine tools by name with origin-conflict protection, skill shadowing, and deterministic spec caching.
 - `internal/llm/excerpt` — shortens conversation history to a size budget without a model.
 - `internal/llm/factory` — concrete inference constructors.
 - `internal/llm/filemime` — canonicalizes upload media types and defines accepted file MIME types.
@@ -304,7 +307,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/stallguard` — classifies ambiguous model stops for the engine's stall guard.
 - `internal/stallguard/configured` — lazily constructs a stall-guard gate from application configuration.
 - `internal/subagentview` — reconstructs immutable completed subagent presentation from the durable parent spawn_agent result and child session transcript.
-- `internal/swarm` — runs a collection of existing agents with per-member prompts and optional coordination tools scoped to a single invocation.
+- `internal/swarm` — runs a collection of existing agents with per-member prompts and shared coordination tools scoped to a single invocation.
 - `internal/termhost` — publishes the visible chat lifecycle to terminal hosts.
 - `internal/termimage` — renders images for kitty, iTerm, sixel and ANSI terminals.
 - `internal/terminalpolicy` — centralizes decisions about whether term-llm may start an interactive terminal UI.

@@ -153,7 +153,7 @@ func (s *serveServer) deliverAgentWake(parent string) bool {
 	// Reuse the durable synthetic-prompt marker: provider-visible user content,
 	// never user-authored speech and never developer authority for child data.
 	msg := tools.AgentLifecycleMessage(pending, barrier, watchList...)
-	request := responsesCreateRequest{Model: rt.defaultModel}
+	request := responsesCreateRequest{Model: rt.selection().Model}
 	s.prepareResponseRuntimePlan(ctx, &request, parent, false)
 	llmRequest := s.buildResponsesLLMRequest(request, rt, parent, true)
 	run, err := s.startResponseRun(rt, true, false, []core.Message{msg}, llmRequest, parent, startResponseRunOptions{

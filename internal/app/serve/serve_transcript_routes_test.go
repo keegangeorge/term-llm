@@ -2377,7 +2377,7 @@ func TestHandleResponses_ModelSwapNaiveFailureFallsBackToHandover(t *testing.T) 
 			markerIndex = i
 		}
 	}
-	if markerIndex < 0 || markerIndex == 0 || markerIndex+1 >= len(storedMessages) || storedMessages[markerIndex-1].Role != core.RoleUser || storedMessages[markerIndex-1].TextContent != "continue" || storedMessages[markerIndex+1].Role != core.RoleAssistant {
+	if markerIndex < 0 || markerIndex == 0 || markerIndex+1 >= len(storedMessages) || storedMessages[markerIndex-1].Role != core.RoleUser || storedMessages[markerIndex-1].TextContent != "continue" || storedMessages[len(storedMessages)-1].TextContent != "retry-ok" {
 		t.Fatalf("handover model-swap marker must remain between the triggering user message and its reply, marker index=%d messages=%#v", markerIndex, storedMessages)
 	}
 }

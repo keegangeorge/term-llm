@@ -57,8 +57,9 @@ func (s *serveServer) newLiveControlProvider(ctx context.Context, sessionID stri
 	if s.sessionMgr != nil {
 		if rt, ok := s.sessionMgr.Get(sessionID); ok {
 			policy = rt.modelPolicy
-			main = appruntime.ModelSelection{Provider: rt.providerKey, Model: rt.defaultModel}
-			providerKey = rt.providerKey
+			current := rt.selection()
+			main = appruntime.ModelSelection{Provider: current.Key, Model: current.Model}
+			providerKey = main.Provider
 		}
 	}
 	if main.Model == "" && s.store != nil && sessionID != "" {

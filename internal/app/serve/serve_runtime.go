@@ -19,6 +19,7 @@ import (
 	"github.com/term-llm/term-llm/internal/app/serve/authorship"
 	"github.com/term-llm/term-llm/internal/app/serve/compactions"
 	"github.com/term-llm/term-llm/internal/app/serve/jobnotice"
+	"github.com/term-llm/term-llm/internal/app/serve/modelswap"
 	"github.com/term-llm/term-llm/internal/app/serve/sessioninputs"
 	"github.com/term-llm/term-llm/internal/app/serve/sideweb"
 	"github.com/term-llm/term-llm/internal/app/serve/wire"
@@ -55,6 +56,7 @@ type serveRuntime struct {
 	uiStateMu          sync.Mutex
 	provider           core.Provider
 	providerKey        string
+	handover           atomic.Pointer[modelswap.Runtime]
 	providerEpoch      uint64 // captured before construction
 	modelPolicy        modelpolicy.Policy
 	modelPolicyConfig  *config.Config
@@ -106,6 +108,7 @@ type serveRuntime struct {
 	pendingAskUsers        map[string]*servePendingAskUser
 	askUserFunc            func(context.Context, []tools.AskUserQuestion) ([]tools.AskUserAnswer, error)
 	assistantSnapshotCB    engine.AssistantSnapshotCallback
+	runtimeSwitchCB        engine.RuntimeSwitchCallback
 	responseCompletedCB    engine.ResponseCompletedCallback
 	turnCompletedCB        engine.TurnCompletedCallback
 	compactionCB           engine.CompactionCallback
@@ -304,16 +307,14 @@ func (rt *serveRuntime) providerStateKey() string {
 	if rt == nil {
 		return ""
 	}
-	if key := strings.TrimSpace(rt.providerKey); key != "" {
+	selected := rt.selection()
+	if key := strings.TrimSpace(selected.Key); key != "" {
 		return key
 	}
-	if rt.provider == nil {
+	if selected.Provider == nil {
 		return ""
 	}
-	if cred := strings.TrimSpace(rt.provider.Credential()); cred != "" {
-		return cred
-	}
-	return strings.TrimSpace(rt.provider.Name())
+	return cmp.Or(strings.TrimSpace(selected.Provider.Credential()), selected.DisplayName(""))
 }
 
 func (rt *serveRuntime) SessionNumber() int64 {
@@ -329,21 +330,11 @@ func (rt *serveRuntime) SessionNumber() int64 {
 }
 
 func (rt *serveRuntime) configureContextManagementForRequest(req core.Request) {
-	if rt.engine == nil || rt.provider == nil {
-		return
+	selected := rt.selection()
+	if rt.engine != nil && selected.Provider != nil {
+		model := cmp.Or(strings.TrimSpace(req.Model), strings.TrimSpace(selected.Model))
+		rt.engine.ConfigureContextManagement(selected.Provider, runtimeProviderKey(rt), model, rt.autoCompact)
 	}
-
-	providerForLimits := strings.TrimSpace(rt.providerKey)
-	if providerForLimits == "" {
-		providerForLimits = strings.TrimSpace(rt.provider.Name())
-	}
-
-	modelForLimits := strings.TrimSpace(req.Model)
-	if modelForLimits == "" {
-		modelForLimits = strings.TrimSpace(rt.defaultModel)
-	}
-
-	rt.engine.ConfigureContextManagement(rt.provider, providerForLimits, modelForLimits, rt.autoCompact)
 }
 
 func (rt *serveRuntime) Close() {
@@ -485,9 +476,7 @@ func (rt *serveRuntime) closeLocked(ctx context.Context, drain bool) {
 		cancel()
 	}
 	if !rt.skipProviderCleanup {
-		if cleaner, ok := rt.provider.(interface{ CleanupMCP() }); ok {
-			cleaner.CleanupMCP()
-		}
+		runtime.CleanupEngineProvider(rt.engine, rt.selection().Provider)
 	}
 }
 
@@ -526,17 +515,7 @@ func (rt *serveRuntime) updateInterruptFromEvent(ev core.Event) {
 		}
 	case core.EventToolExecEnd:
 		rt.activeInterrupt.activeTool = ""
-	case core.EventModelSwitch:
-		model := strings.TrimSpace(ev.Model)
-		if model == "" {
-			model = strings.TrimSpace(ev.Text)
-		}
-		effort := strings.TrimSpace(ev.ReasoningEffort)
-		model, effort = normalizeProviderModelEffort(runtimeProviderKey(rt), model, effort)
-		if model != "" {
-			rt.activeInterrupt.model = model
-		}
-		rt.activeInterrupt.reasoningEffort = effort
+
 	}
 }
 
@@ -700,7 +679,7 @@ func (rt *serveRuntime) QueueActiveRunRuntimeSwitch(model, reasoningEffort strin
 	}
 	activeModel := strings.TrimSpace(rt.activeInterrupt.model)
 	if activeModel == "" {
-		activeModel = strings.TrimSpace(rt.defaultModel)
+		activeModel = strings.TrimSpace(rt.selection().Model)
 	}
 	if model == "" {
 		model = activeModel
@@ -815,21 +794,12 @@ func (rt *serveRuntime) ensureSessionInStore(ctx context.Context, sessionID stri
 		return existing.Number, false
 	}
 	// Build and insert a new session record.
-	providerName := "unknown"
-	if rt.provider != nil {
-		if name := strings.TrimSpace(rt.provider.Name()); name != "" {
-			providerName = name
-		}
-	}
-	modelName := strings.TrimSpace(rt.defaultModel)
-	if modelName == "" && (rt.provider == nil || !rt.provider.Capabilities().ManagesOwnContext) {
-		modelName = "unknown"
-	}
+	selected := rt.selection()
 	sess := &session.Session{
 		ID:          sessionID,
-		Provider:    providerName,
-		ProviderKey: strings.TrimSpace(rt.providerKey),
-		Model:       modelName,
+		Provider:    selected.DisplayName("unknown"),
+		ProviderKey: strings.TrimSpace(selected.Key),
+		Model:       selected.SessionModel(),
 		Mode:        session.ModeChat,
 		Origin:      session.OriginWeb,
 		Agent:       rt.agentName,
@@ -910,22 +880,12 @@ func (rt *serveRuntime) ensurePersistedSession(ctx context.Context, sessionID st
 		return true
 	}
 
-	providerName := "unknown"
-	if rt.provider != nil {
-		if name := strings.TrimSpace(rt.provider.Name()); name != "" {
-			providerName = name
-		}
-	}
-	modelName := strings.TrimSpace(rt.defaultModel)
-	if modelName == "" && (rt.provider == nil || !rt.provider.Capabilities().ManagesOwnContext) {
-		modelName = "unknown"
-	}
-
+	selected := rt.selection()
 	sess := &session.Session{
 		ID:          sessionID,
-		Provider:    providerName,
-		ProviderKey: strings.TrimSpace(rt.providerKey),
-		Model:       modelName,
+		Provider:    selected.DisplayName("unknown"),
+		ProviderKey: strings.TrimSpace(selected.Key),
+		Model:       selected.SessionModel(),
 		Mode:        session.ModeChat,
 		Origin:      session.OriginWeb,
 		Agent:       rt.agentName,
@@ -1007,6 +967,11 @@ func (rt *serveRuntime) persistSnapshotWithInitialBoundary(ctx context.Context, 
 // input a second time if only boundary publication failed after the commit.
 func (rt *serveRuntime) persistSnapshotWithInitialBoundaryResult(ctx context.Context, sessionID string, snapshot []core.Message, reset, publishInitialBoundary bool) (committed, published bool) {
 	if rt.store == nil || sessionID == "" {
+		return false, false
+	}
+	if modelswap.FromContext(ctx, sessionID).ContextPending() {
+		// The snapshot starts with a briefing. Storing it would take the
+		// conversation from the previous model before the switch is committed.
 		return false, false
 	}
 	dbCtx, cancel := inlinePersistContext(ctx, 10*time.Second)
@@ -1548,7 +1513,7 @@ func (rt *serveRuntime) collaborationRunBinding(ctx context.Context, sessionID s
 	return binding, rt.toolMgr.Registry.CollaborativeShellActivityController(), nil
 }
 
-func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHistory bool, inputMessages []core.Message, req core.Request, onStart func(), onEvent func(core.Event) error) (_ serveRunResult, runOnceErr error) {
+func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHistory bool, inputMessages []core.Message, req core.Request, onStart func(), onEvent func(core.Event) error, goalOutput *[]core.Message) (_ serveRunResult, runOnceErr error) {
 	releaseRootLease, err := rt.acquireRootCheckoutRunLease(ctx, req)
 	if err != nil {
 		return serveRunResult{}, err
@@ -1677,9 +1642,12 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 	rt.configureContextManagementForRequest(req)
 
 	persistence := newServeRunPersistence(rt, req.SessionID, turnIndex, runSpec, baseHistory, inputMessages, systemPromptInjected && runSpec.idleOpeningRowID == 0, historyPreparation.injectedPlatform)
+	if !stateful && goalOutput != nil {
+		defer persistence.captureGoalOutput(goalOutput)
+	}
 	if !persistence.openInputBoundary(ctx, runCtx, messages, historyPreparation.replacingExisting) {
 		rt.persistRunError(ctx, req.SessionID, persisted, errServeSessionPersistence)
-		return serveRunResult{}, errServeSessionPersistence
+		return serveRunResult{}, runPersistenceError(ctx)
 	}
 	if activityReservation != nil {
 		if err := activityController.CommitActivity(ctx, req.SessionID, activityReservation.ID); err != nil {
@@ -1693,9 +1661,13 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 		rt.advanceSideQuestionTranscript(messages)
 	}
 
-	if err := rt.acceptResponseEffortChange(ctx, req.SessionID); err != nil {
+	effortSwitch, err := rt.acceptResponseEffortChange(ctx, req, turnIndex == 0 && !historyPreparation.replacingExisting)
+	if err != nil {
 		// Reload durable input if metadata persistence aborts this admitted run.
 		rt.history, rt.historyPersisted = nil, false
+		return serveRunResult{}, err
+	}
+	if err := persistence.recordModelSwitch(ctx, cmp.Or(effortSwitch, modelswap.FromContext(ctx, req.SessionID)), inputMessages); err != nil {
 		return serveRunResult{}, err
 	}
 
@@ -1774,16 +1746,13 @@ func (rt *serveRuntime) initializeRunSession(ctx context.Context, req *core.Requ
 	rt.Touch()
 	persisted := rt.ensurePersistedSession(ctx, req.SessionID, input)
 	if rt.store != nil && req.SessionID != "" && !persisted {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return false, fmt.Errorf("%w: %w", errServeSessionPersistence, ctxErr)
-		}
-		return false, errServeSessionPersistence
+		return false, runPersistenceError(ctx)
 	}
 	if persisted {
 		rt.persistStatus(ctx, req.SessionID, session.StatusActive)
 	}
 	if !rt.borrowedEngine {
-		scratchwire.BindRuntime(rt.modelPolicyConfig, rt.store, req.SessionID, stateful && persisted && !req.Ephemeral, rt.provider, rt.engine, rt.toolMgr)
+		scratchwire.BindRuntime(rt.modelPolicyConfig, rt.store, req.SessionID, stateful && persisted && !req.Ephemeral, rt.selection().Provider, rt.engine, rt.toolMgr)
 		// Borrowed engines are session-scoped; retain their provider continuation.
 		if !stateful {
 			rt.engine.ResetConversation()
@@ -1798,6 +1767,9 @@ func (rt *serveRuntime) initializeRunSession(ctx context.Context, req *core.Requ
 // openInputBoundary persists input before dispatch. Collaboration and rush
 // turns require both durable input and a published boundary before proceeding.
 func (p *serveRunPersistence) openInputBoundary(ctx, runCtx context.Context, messages []core.Message, replacingExisting bool) bool {
+	if p.resumeHandover(ctx) {
+		return true
+	}
 	if !p.persistInitial(ctx, replacingExisting) {
 		return false
 	}
@@ -1821,12 +1793,17 @@ func (p *serveRunPersistence) openInputBoundary(ctx, runCtx context.Context, mes
 
 func (rt *serveRuntime) accumulateRunEvent(ctx context.Context, persistence *serveRunPersistence, event core.Event, result *serveRunResult) (bool, error) {
 	result.clientCalls.Observe(event, rt.isServerExecutedTool)
+	if event.ProviderTurnIndexSet && event.ProviderTurnIndex > result.turn {
+		result.turn, result.textStart, result.usageStart = event.ProviderTurnIndex, result.Text.Len(), result.Usage
+	}
 	switch event.Type {
 	case core.EventTextDelta:
 		result.Text.WriteString(event.Text)
+	case core.EventModelSwitch:
+		result.SwitchedModel, result.SwitchedEffort = event.Model, event.ReasoningEffort
 	case core.EventAttemptDiscard:
-		result.Text.Reset()
-		result.Usage = core.Usage{}
+		result.Text.Truncate(result.textStart)
+		result.Usage = result.usageStart
 	case core.EventToolCall:
 		if event.Tool != nil {
 			result.ToolCalls = append(result.ToolCalls, *event.Tool)
@@ -1963,27 +1940,10 @@ func (rt *serveRuntime) dropTrailingUserHistory(ctx context.Context, incoming []
 	if rt == nil || len(rt.history) == 0 || rushFromContext(ctx) != nil {
 		return
 	}
-	incomingIDs := make(map[string]struct{}, len(incoming))
-	for i := range incoming {
-		if id := strings.TrimSpace(incoming[i].ClientMessageID); id != "" {
-			incomingIDs[id] = struct{}{}
-		}
-	}
-	trimmedLen := len(rt.history)
-	for trimmedLen > 0 && rt.history[trimmedLen-1].Role == core.RoleUser {
-		id := strings.TrimSpace(rt.history[trimmedLen-1].ClientMessageID)
-		if id != "" {
-			if _, retrying := incomingIDs[id]; !retrying {
-				break
-			}
-		}
-		trimmedLen--
-	}
-	if trimmedLen == len(rt.history) {
+	trimmed, dropped := modelswap.DropUnanswered(rt.history, incoming)
+	if !dropped {
 		return
 	}
-	trimmed := make([]core.Message, trimmedLen)
-	copy(trimmed, rt.history[:trimmedLen])
 	rt.history = trimmed
 	// The persisted transcript still contains the unanswered user turn(s). Force
 	// the next persistence step down the snapshot path so the store is reconciled

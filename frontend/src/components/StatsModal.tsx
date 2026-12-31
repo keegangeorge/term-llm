@@ -210,7 +210,9 @@ function Models({
 
 export function StatsModal() {
   const store = useStore();
-  const sessionId = store.activeSession.value?.id;
+  const session = store.activeSession.value;
+  const sessionId = session?.id;
+  const runtimeKey = `${session?.activeProvider || ''}\0${session?.activeModel || ''}`;
   const [refresh, setRefresh] = useState(0);
   const [data, setData] = useState<{
     sessionId: string;
@@ -220,7 +222,7 @@ export function StatsModal() {
   }>();
   const [error, setError] = useState('');
   useEffect(() => {
-    setData(undefined);
+    setData((previous) => (previous?.sessionId === sessionId ? previous : undefined));
     setError('');
     if (!sessionId) return;
     const controller = new AbortController();
@@ -236,7 +238,7 @@ export function StatsModal() {
         if (!controller.signal.aborted) setError(errorMessage(reason));
       });
     return () => controller.abort();
-  }, [store, sessionId, refresh]);
+  }, [store, sessionId, runtimeKey, refresh]);
   const current = data?.sessionId === sessionId ? data : undefined;
   const stats = current?.stats;
   const historical = stats?.scope === 'durable_history';

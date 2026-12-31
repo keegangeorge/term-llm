@@ -130,6 +130,31 @@ providers:
 
 This controls text inference routed through term-llm's `providers` configuration. It does not restrict separate image, audio, embedding, realtime or `classify.providers` settings, nor commands an agent executes directly through shell/HTTP. It does not verify a remote service's claim about which model an alias resolves to. Restart long-running processes after changing the config.
 
+## Hand over after a provider refusal
+
+`on_refusal` is opt-in. It lets another provider or model answer when the first provider explicitly blocks a request. **The target receives the conversation, including earlier tool results**, not just the latest prompt. Only configure a target you trust with that data. Its normal billing and policies apply.
+
+```yaml
+providers:
+  chatgpt:
+    on_refusal:
+      cyber: claude-bin:opus-max
+      policy: off
+      default: anthropic:claude-sonnet-4-6
+    models:
+      - id: gpt-6.3-astra
+        on_refusal: off
+```
+
+- `cyber` matches a Responses `cyber_policy` error or an Anthropic refusal with the `cyber` category. `policy` matches a Responses `invalid_prompt` **only** when the provider says it flagged the prompt. An ordinary invalid request, authentication error, or a model writing “I can't help” doesn't trigger a switch.
+- `default` handles other recognized refusals, including an Anthropic refusal without a category. `on_refusal: provider:model` sets just `default`; a provider key alone selects its default model. A matching `off` prevents fallback to `default`.
+- A model's `on_refusal` replaces the entire provider rule. Use `off` to disable it. With no matching route, the original error is shown.
+- The target must be enabled and pass the target provider's `allowed_models`. An operator-configured handover can select a model outside the agent's initial `allowed_models`, even for a subagent launched with an explicit model. The rule also applies to jobs and Telegram. Starting a new run on a saved session still checks the current model restrictions. Include the target in the agent’s `allowed_models` if you want to resume it there.
+
+term-llm reissues only the refused request, keeping completed tool results and dropping unfinished text or reasoning from that attempt. It won't switch if the refused attempt already made a tool call. There is at most one automatic switch per run. If the target can't be constructed, the session stays on the original model. Once the switch is recorded, the session stays on the target until you change it, even if the target also refuses.
+
+The transcript shows the refusal and switch together. `ask` reports the switch on stderr or as a JSON event. Subagent results include `model_handover` so the parent can tell which model answered. Refusals during compaction, persistent turns, `/swarm` launches, live voice and ephemeral helpers are excluded.
+
 ## Provider categories
 
 The provider name selects an integration, not just a model vendor:

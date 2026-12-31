@@ -52,6 +52,7 @@ type StreamEvent struct {
 
 	// Model switch metadata (for StreamEventModelSwitch)
 	ReasoningEffort string
+	ModelSwap       *core.ModelSwapMarker // Set when a refusal caused the switch.
 
 	// Steering metadata (for StreamEventSteering)
 	SteeringID string

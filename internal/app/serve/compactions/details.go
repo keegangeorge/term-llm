@@ -3,8 +3,10 @@ package compactions
 import (
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/session/promptnav"
 )
@@ -46,6 +48,14 @@ func Describe(rows []session.Message, sequence int) (details Details, ok bool) {
 	})
 	if summary < 0 {
 		return Details{}, false
+	}
+	// The handover started a new context. A compaction after it can't report
+	// anything from the archived context, even if the tool IDs match.
+	for i := summary - 1; i >= 0; i-- {
+		if !rows[i].CompactionTail && isHandoverBriefing(rows[i]) {
+			rows, summary = rows[i+1:], summary-i-1
+			break
+		}
 	}
 	previous := summary - 1
 	for previous >= 0 && !session.IsInternalCompactionSummaryMessage(rows[previous]) {
@@ -128,7 +138,7 @@ func turns(rows []session.Message, previous, summary int, keptRows []session.Mes
 			inContext = true
 			current.add(core.ToolResultTextContent(result), takeLast(kept, id))
 		}
-		if row.Role != core.RoleUser {
+		if row.Role != core.RoleUser || isHandoverBriefing(*row) {
 			continue
 		}
 		text, visible := promptnav.PromptSnippet(row.Parts, row.TextContent, row.ClientMessageID)
@@ -208,10 +218,22 @@ func originals(before, rows []session.Message) map[int]bool {
 	return found
 }
 
-// shown reports whether row is a user or assistant message in the transcript.
+// isHandoverBriefing matches the context boundary, not just briefing headers
+// in the exact provenance format accepted by engine.ParseHandoverDocument.
+func isHandoverBriefing(row session.Message) bool {
+	if row.Role != core.RoleUser {
+		return false
+	}
+	return strings.HasPrefix(row.TextContent, engine.HandoverDocumentPrefix) || strings.HasPrefix(core.MessageText(row.ToLLMMessage()), engine.HandoverDocumentPrefix)
+}
+
+// shown reports whether row belongs to a visible user or assistant turn.
 func shown(row session.Message) bool {
 	if row.Role != core.RoleUser {
 		return row.Role == core.RoleAssistant
+	}
+	if isHandoverBriefing(row) {
+		return false
 	}
 	_, visible := promptnav.PromptSnippet(row.Parts, row.TextContent, row.ClientMessageID)
 	return visible

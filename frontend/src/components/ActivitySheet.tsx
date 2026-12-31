@@ -11,6 +11,7 @@ import {
   type ActivityRow,
   type ActivityTime,
 } from '../domain/session-activity';
+import { subagentHandoversFromMessages } from '../domain/subagent-handover';
 import type { Session } from '../domain/types';
 import { Icon } from './Icon';
 import { Overlay } from './Overlay';
@@ -80,10 +81,12 @@ function RowContent({ row }: { row: ActivityRow }) {
         <span class="activity-label">
           {row.agent && !row.title ? <span class="activity-agent">{row.agent}</span> : row.title}
         </span>
-        {(row.subtitle || (row.agent && row.title)) && (
+        {(row.subtitle || row.handover || (row.agent && row.title)) && (
           <span class="activity-meta">
             {row.agent && row.title && <span class="activity-agent">{row.agent}</span>}
-            {row.agent && row.title && row.subtitle && ' · '}
+            {row.agent && row.title && (row.handover || row.subtitle) && ' · '}
+            {row.handover && <span class="activity-handover">{row.handover}</span>}
+            {row.handover && row.subtitle && ' · '}
             {row.subtitle}
           </span>
         )}
@@ -204,7 +207,15 @@ export function ActivitySheet({ onClose }: { onClose: () => void }) {
   const [, setNow] = useState(Date.now);
   const now = Date.now();
   const chatTime = showRoot && chat ? chatActivityTime(chat, now) : undefined;
-  const rows = activityRows(scopedSnapshot, now);
+  const scopedMessages =
+    showRoot && session?.id === scope
+      ? store.visibleMessages.value
+      : [
+          ...(store.sessions.value.find((entry) => entry.id === scope)?.messages || []),
+          ...(store.runs.value[scope]?.messages || []),
+        ];
+  const handovers = subagentHandoversFromMessages(scopedMessages);
+  const rows = activityRows(scopedSnapshot, now, handovers);
   const agents = groupActivityRows(
     rows.filter((row) => row.kind === 'agent'),
     anchor,

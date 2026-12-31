@@ -12,7 +12,7 @@ import (
 // live context and offer the same page tools.
 func (d *serveLiveDelegator) startDelegatedRun(runtime *serveRuntime, sessionID, previousResponseID string, messages []core.Message, tools []json.RawMessage, expectedLatest ...string) (*responseRun, error) {
 	s := d.server
-	req := s.buildResponsesLLMRequest(responsesCreateRequest{Model: runtime.defaultModel, Tools: tools}, runtime, sessionID, true)
+	req := s.buildResponsesLLMRequest(responsesCreateRequest{Model: runtime.selection().Model, Tools: tools}, runtime, sessionID, true)
 	options := startResponseRunOptions{
 		previousResponseID: previousResponseID, uiSession: true, live: d.live,
 		ownerWeb:         d.live != nil && d.live.ownerWeb,

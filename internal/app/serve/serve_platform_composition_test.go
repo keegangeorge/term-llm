@@ -21,8 +21,10 @@ import (
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
+	"github.com/term-llm/term-llm/internal/modelpolicy"
 	runpkg "github.com/term-llm/term-llm/internal/run"
 	platform "github.com/term-llm/term-llm/internal/serve"
+	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/testutil/must"
 	"github.com/term-llm/term-llm/internal/tools"
 )
@@ -319,3 +321,174 @@ serve:
 
 var _ runpkg.Runner = (*compositionFakeRunner)(nil)
 var _ platform.Platform = (*compositionRootPlatform)(nil)
+
+type telegramReloadProbePlatform struct {
+	run func(context.Context, platform.Settings) error
+	res chan error
+}
+
+func (*telegramReloadProbePlatform) Name() string     { return "telegram" }
+func (*telegramReloadProbePlatform) NeedsSetup() bool { return false }
+func (*telegramReloadProbePlatform) RunSetup() error  { return nil }
+func (p *telegramReloadProbePlatform) Run(ctx context.Context, _ *config.Config, settings platform.Settings) error {
+	settings.Ready()
+	p.res <- p.run(ctx, settings)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestRunServeWithTelegramReloadSelectionPreservesAdmission(t *testing.T) {
+	root := t.TempDir()
+	for key, path := range map[string]string{
+		"HOME": filepath.Join(root, "home"), "XDG_CONFIG_HOME": filepath.Join(root, "config"),
+		"XDG_DATA_HOME": filepath.Join(root, "data"), "XDG_CACHE_HOME": filepath.Join(root, "cache"),
+	} {
+		t.Setenv(key, path)
+	}
+	t.Setenv("TERM_LLM_OFFLINE", "1")
+	configDir := filepath.Join(root, "config", "term-llm")
+	must.NoErr(t, os.MkdirAll(configDir, 0o700))
+	dbPath := filepath.Join(root, "sessions.db")
+	configBody := fmt.Sprintf(`default_provider: debug
+providers:
+  debug:
+    model: debug
+  fallback:
+    type: openai_compatible
+    base_url: http://127.0.0.1:1/v1
+    api_key: sk-test
+    model: fallback-model
+    allowed_models:
+      - fallback-model
+skills:
+  enabled: false
+sessions:
+  enabled: true
+  path: %q
+serve:
+  projects:
+    enabled: false
+  web_push:
+    vapid_public_key: fixture-public
+    vapid_private_key: fixture-private
+`, dbPath)
+	must.NoErr(t, os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(configBody), 0o600))
+	agentsDir := filepath.Join(configDir, "agents")
+	writeAgentCatalogTestAgent(t, agentsDir, "reload-agent", "name: reload-agent\nskills: none\n")
+	must.NoErr(t, os.WriteFile(filepath.Join(agentsDir, "reload-agent", "system.md"), []byte("Telegram {{platform}}"), 0o600))
+
+	// Seed a persisted session whose inherited model policy allows only debug:debug.
+	seedStore, err := session.NewSQLiteStore(session.Config{Path: dbPath})
+	must.NoErr(t, err)
+	must.NoErr(t, seedStore.Create(t.Context(), &session.Session{
+		ID:          "sess-restricted",
+		Name:        "telegram:77",
+		Provider:    "debug",
+		ProviderKey: "debug",
+		Model:       "debug",
+		Mode:        session.ModeChat,
+		Origin:      session.OriginTelegram,
+		Agent:       "reload-agent",
+		ModelPolicy: modelpolicy.Policy{}.With("parent", []string{"debug:debug"}),
+		Status:      session.StatusActive,
+	}))
+	must.NoErr(t, seedStore.Close())
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	must.NoErr(t, err)
+	opts := serveRuntimeFixtureOptions()
+	opts.Host, opts.Port, opts.Token = "127.0.0.1", listener.Addr().(*net.TCPAddr).Port, "reload-token"
+	opts.AuthMode, opts.BasePath = "bearer", "/ui"
+	opts.DisableWidgets, opts.DisableExtensions, opts.NoProjects = true, true, true
+	opts.Provider = "debug:debug"
+	opts.Tools = "queue_agent,live_settings"
+	opts.Agent = "reload-agent"
+	opts.NoSearch = true
+
+	probeDone := make(chan error, 1)
+	deps := serveDeps{
+		Invocation: Invocation{
+			Flags: FlagState{NoProjects: true, Tools: true}, Stdout: io.Discard, Stderr: io.Discard,
+			ResolveApproval: func(*config.Config) (runapproval.ResolvedMode, error) {
+				return runapproval.ResolvedMode{Mode: tools.ModeYolo, Source: runapproval.ModeSourceCLI}, nil
+			},
+		},
+		Listener: listener,
+		PlatformFactory: func(name string, _ *config.Config) (platform.Platform, error) {
+			if name != "telegram" {
+				return nil, errors.New("unexpected platform " + name)
+			}
+			return &telegramReloadProbePlatform{
+				res: probeDone,
+				run: func(ctx context.Context, settings platform.Settings) error {
+					// 1. Allowed sticky handover selection overrides startup --provider and keeps serve wiring.
+					rt, err := settings.NewSession(platform.WithTelegramSessionSelection(ctx, platform.TelegramSessionSelection{
+						ProviderKey: "fallback",
+						Model:       "fallback-model",
+					}))
+					if err != nil {
+						return fmt.Errorf("allowed reload selection failed: %w", err)
+					}
+					defer rt.Cleanup()
+					if rt.ProviderKey != "fallback" || rt.ModelName != "fallback-model" {
+						return fmt.Errorf("reloaded runtime = %s:%s, want fallback:fallback-model", rt.ProviderKey, rt.ModelName)
+					}
+					if _, ok := rt.Engine.Tools().Get(tools.QueueAgentToolName); !ok {
+						return errors.New("reloaded runtime lost production queue_agent wiring")
+					}
+					if _, ok := rt.Engine.Tools().Get(tools.LiveSettingsToolName); !ok {
+						return errors.New("reloaded runtime lost production live_settings wiring")
+					}
+					if rt.SystemPrompt == nil || !strings.Contains(*rt.SystemPrompt, "Telegram telegram") {
+						return fmt.Errorf("reloaded runtime prompt = %v", rt.SystemPrompt)
+					}
+
+					// 2. Provider allowed_models admission rejects disallowed fallback model.
+					if disallowed, err := settings.NewSession(platform.WithTelegramSessionSelection(ctx, platform.TelegramSessionSelection{
+						ProviderKey: "fallback",
+						Model:       "other-model",
+					})); err == nil {
+						disallowed.Cleanup()
+						return errors.New("expected provider allowed_models denial for fallback:other-model")
+					}
+
+					// 3. Persisted session ModelPolicy admission rejects fallback:fallback-model.
+					disallowed, err := settings.NewSession(platform.WithTelegramSessionSelection(ctx, platform.TelegramSessionSelection{
+						SessionID:   "sess-restricted",
+						ProviderKey: "fallback",
+						Model:       "fallback-model",
+					}))
+					if err == nil {
+						disallowed.Cleanup()
+						return errors.New("expected persisted session model policy denial")
+					}
+					var denied *modelpolicy.DeniedError
+					if !errors.As(err, &denied) {
+						return fmt.Errorf("persisted session policy error = %v, want *modelpolicy.DeniedError", err)
+					}
+					return nil
+				},
+			}, nil
+		},
+		RunnerFactory: func(*config.Config, cmdRunnerOptions) runpkg.Runner { return &compositionFakeRunner{} },
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runServeWith(ctx, deps, &opts, []string{"web", "telegram", "jobs"}) }()
+
+	select {
+	case err := <-probeDone:
+		cancel()
+		must.NoErr(t, err)
+	case <-time.After(15 * time.Second):
+		cancel()
+		t.Fatal("telegram reload probe did not complete")
+	}
+	select {
+	case err := <-done:
+		must.NoErr(t, err, "runServeWith shutdown")
+	case <-time.After(15 * time.Second):
+		t.Fatal("runServeWith did not stop")
+	}
+}

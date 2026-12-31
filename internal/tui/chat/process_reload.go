@@ -157,6 +157,9 @@ func (m *Model) reloadBlocksInput(msg tea.Msg) bool {
 type ReloadResumeMsg struct{}
 
 func (m *Model) suspendForReload(saved *core.Continuation) (tea.Model, tea.Cmd) {
+	_ = m.applyPendingRefusalHandoversToUI(m.streamGeneration)
+	m.syncEngineAfterRefusalHandover()
+	m.streamRefusalMarkers = nil
 	m.pendingMu.Lock()
 	pendingAssistantMsgID := m.pendingAssistantMsgID
 	m.pendingMu.Unlock()

@@ -1,7 +1,8 @@
 import type { StatsChild } from '../api/endpoints';
 import { displayLabel } from './display-label';
 import { agentName as childAgentName, taskSummary } from './session-activity';
-import type { AgentTargetSnapshot, ToolCall } from './types';
+import { extractResultHandoverRows, parseSubagentModelHandover } from './subagent-handover';
+import type { AgentTargetSnapshot, SubagentModelHandover, ToolCall } from './types';
 
 /** Children named by one lifecycle call, in the call's own order. */
 export interface SubagentTarget {
@@ -14,6 +15,8 @@ export interface SubagentTarget {
   /** Existing safe short summary from the authorized child projection. */
   summary: string;
   model: string;
+  /** Reported refusal handover from spawn_agent / wait_agent result or child projection. */
+  modelHandover?: SubagentModelHandover;
 }
 
 const MAX_TARGETS = 8;
@@ -51,9 +54,18 @@ function receiptRows(tool: ToolCall): Record<string, unknown>[] {
       handle: target.handle,
       label: target.label,
       agent_name: target.agentName,
+      ...(target.modelHandover ? { modelHandover: target.modelHandover } : {}),
     }));
   const result = parse(tool.result);
-  const rows = name === 'wait_agent' && Array.isArray(result) ? result : [result];
+  const resultObj = record(result);
+  const rows =
+    name === 'wait_agent' && Array.isArray(result)
+      ? result
+      : name === 'wait_agent' && Array.isArray(resultObj?.results)
+        ? resultObj.results
+        : name === 'wait_agent' && Array.isArray(resultObj?.agents)
+          ? resultObj.agents
+          : [result];
   return rows.flatMap((row) => {
     const item = record(row);
     return item && typeof (item.session_id || item.agent_id) === 'string' ? [item] : [];
@@ -83,20 +95,43 @@ export function subagentTargets(
   const own = children.filter((child) => child.parent_session_id === parentId);
   const byId = new Map(own.map((child) => [child.session_id, child]));
   const targets: SubagentTarget[] = [];
+  const resultHandovers = extractResultHandoverRows(tool);
+  const handoverFor = (
+    sessionId: string,
+    handle: string,
+    receipt?: Record<string, unknown>,
+    child?: StatsChild,
+  ): SubagentModelHandover | undefined => {
+    const direct = parseSubagentModelHandover(
+      receipt?.modelHandover ??
+        receipt?.model_handover ??
+        (name === 'spawn_agent' || tool.status === 'running' ? child?.model_handover : undefined),
+    );
+    if (direct) return direct;
+    const matched = resultHandovers.find(
+      (entry) => (sessionId && entry.id === sessionId) || (handle && entry.handle === handle),
+    );
+    if (matched) return matched.handover;
+    if (name === 'spawn_agent' && resultHandovers.length === 1) return resultHandovers[0].handover;
+    return undefined;
+  };
   // Only a spawn may be pending: its assignment shows before the child exists.
   const add = (sessionId: string, receipt?: Record<string, unknown>, pending = false) => {
     if (sessionId ? targets.some((target) => target.sessionId === sessionId) : !pending) return;
     if (targets.length >= MAX_TARGETS) return;
     const child = byId.get(sessionId);
-    const handle = text(receipt?.handle) || text(child?.handle);
+    const rawHandle = text(receipt?.handle) || text(child?.handle);
+    const handle = HANDLE.test(rawHandle) ? rawHandle : '';
+    const modelHandover = handoverFor(sessionId, handle || rawHandle, receipt, child);
     targets.push({
       sessionId,
       // Without a receipt, only a call still in flight may show the current label.
       label: displayLabel(receipt ? receipt.label : tool.status === 'running' ? child?.label : ''),
-      handle: HANDLE.test(handle) ? handle : '',
+      handle,
       agentName: text(receipt?.agent_name) || (child ? childAgentName(child) : ''),
       summary: child ? taskSummary(child) : '',
       model: text(child?.model),
+      ...(modelHandover ? { modelHandover } : {}),
     });
   };
   if (name === 'spawn_agent') {
@@ -114,6 +149,7 @@ export function subagentTargets(
         label: receipt?.label ?? args?.label,
         handle: receipt?.handle,
         agent_name: receipt?.agentName || receipt?.agent_name || args?.agent_name,
+        modelHandover: receipt?.modelHandover ?? receipt?.model_handover,
       },
       true,
     );
@@ -190,6 +226,8 @@ export function agentTargetSnapshots(value: unknown): AgentTargetSnapshot[] {
       snapshot.runGeneration = Number(item.run_generation);
     if (text(item.intervention_disposition))
       snapshot.interventionDisposition = text(item.intervention_disposition);
+    const modelHandover = parseSubagentModelHandover(item.model_handover);
+    if (modelHandover) snapshot.modelHandover = modelHandover;
     return [snapshot];
   });
 }

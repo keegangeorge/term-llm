@@ -7,7 +7,6 @@ import (
 
 	"github.com/term-llm/term-llm/internal/agents"
 	appruntime "github.com/term-llm/term-llm/internal/app/runtime"
-	"github.com/term-llm/term-llm/internal/app/runtime/bootstrap"
 	"github.com/term-llm/term-llm/internal/app/runtime/progressive"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -80,7 +79,7 @@ func (f *askFinalization) run() error {
 	f.compactionUsages.merge(f.stats)
 	if f.showStats && f.stats != nil && !f.json {
 		f.stats.Finalize()
-		appruntime.SetEstimatedStatsCost(f.stats, bootstrap.ActiveModel(f.config))
+		appruntime.SetEstimatedStatsCost(f.stats, activeAskStatsModel(f.session, f.config))
 		fmt.Fprintln(f.stderr, f.stats.Render())
 	}
 	return nil

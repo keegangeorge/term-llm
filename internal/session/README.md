@@ -38,6 +38,27 @@ loading the active context and replacing it.
 
 Contract tests: `transcript_replace_test.go`.
 
+### Model switches
+
+A switch is one `RoleEvent` marker row, written after the input that triggered
+it and before the target is called, then updated in place with its outcome.
+`SwitchCommit`, attached to that write's context, makes the marker and the
+session's model and effort change in one transaction, so they never disagree. It
+saves only the fields that a switch decides and leaves the rest, such as the
+title, as stored.
+
+What the target runs on until then stays out of the stored conversation, which is
+still the previous model's. The commit inserts it as `SwitchCommit.Context`: a
+handover briefing before the turn's input, or the summary of a compaction made
+during the turn after the rows it covers. `compaction_seq` moves there; later rows
+get higher sequences but keep their IDs. A failed or stopped switch therefore has
+nothing to undo.
+
+Undo keeps the markers of switches that took effect, because it does not restore
+the earlier model. A switch between turns keeps undone turns available for redo.
+Finalizing or recovering a run settles a marker it left at `started`, and the
+changes made after it in the same run. Contract tests: `model_switch_test.go`.
+
 ## Steering persistence
 
 `internal/session` owns steering persistence, operation fencing, recovery state, and the session-side ownership boundary. User-facing steering documentation lives in the [usage guide](https://term-llm.com/guides/usage/) and the [web UI and API guide](https://term-llm.com/guides/web-ui-and-api/).

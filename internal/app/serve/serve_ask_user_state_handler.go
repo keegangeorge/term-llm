@@ -235,7 +235,7 @@ func (s *serveServer) addSessionStateRuntime(state *webSessionStateData, session
 			s.addSessionStateRuntimePrompts(state.response, rt, sessionID)
 			s.addSessionStateRuntimeSteering(state, rt)
 			s.addSessionStateRuntimeProvider(state, rt)
-			state.runtimeDefaultModel = strings.TrimSpace(rt.defaultModel)
+			state.runtimeDefaultModel = strings.TrimSpace(rt.selection().Model)
 			// rt.mu is held for the entire duration of a run; take it only
 			// non-blockingly so state polls never stall a busy session. When
 			// the lock is held, fall through to the DB for model/effort.
@@ -292,11 +292,12 @@ func (s *serveServer) addSessionStateRuntimeSteering(state *webSessionStateData,
 }
 
 func (s *serveServer) addSessionStateRuntimeProvider(state *webSessionStateData, rt *serveRuntime) {
-	if pk := strings.TrimSpace(rt.providerKey); pk != "" {
+	selected := rt.selection()
+	if pk := strings.TrimSpace(selected.Key); pk != "" {
 		state.persistedProvider = pk
-	} else if rt.provider != nil {
+	} else if selected.Provider != nil {
 		resolved := appruntime.ResolveSessionProviderKey(s.currentConfig(), &session.Session{
-			Provider: strings.TrimSpace(rt.provider.Name()),
+			Provider: strings.TrimSpace(selected.Provider.Name()),
 		})
 		state.persistedProvider = resolved
 	}

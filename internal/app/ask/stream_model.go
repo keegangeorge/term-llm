@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -74,9 +75,10 @@ type askStreamModel struct {
 	pausedForExternalUI bool // True when paused for ask_user or approval prompts
 
 	// Session for inspector (to fetch messages)
-	store session.Store
-	sess  *session.Session
-	eng   *engine.Engine // running this turn
+	store  session.Store
+	sess   *session.Session
+	eng    *engine.Engine // running this turn
+	stderr io.Writer
 
 	// Inspector mode
 	inspectorMode  bool
@@ -198,9 +200,14 @@ func newAskStreamModel() askStreamModel {
 }
 
 func newSessionStreamModel(cfg *config.Config, eng *engine.Engine, store session.Store, sess *session.Session, events <-chan ui.StreamEvent) askStreamModel {
+	return newSessionStreamModelWithStderr(cfg, eng, store, sess, events, os.Stderr)
+}
+
+func newSessionStreamModelWithStderr(cfg *config.Config, eng *engine.Engine, store session.Store, sess *session.Session, events <-chan ui.StreamEvent, stderr io.Writer) askStreamModel {
 	model := newAskStreamModel()
 	model.store, model.sess, model.eng = store, sess, eng
 	model.streamChan = events
+	model.stderr = stderr
 	if cfg != nil {
 		model.reasoningConfig = cfg.ResolveReasoning("ask")
 	}
@@ -208,7 +215,11 @@ func newSessionStreamModel(cfg *config.Config, eng *engine.Engine, store session
 }
 
 func NewRendererProgram(cfg *config.Config, toolMgr *tools.ToolManager, eng *engine.Engine, store session.Store, sess *session.Session, events <-chan ui.StreamEvent) (askStreamModel, *tea.Program) {
-	model := newSessionStreamModel(cfg, eng, store, sess, events)
+	return newRendererProgramWithStderr(cfg, toolMgr, eng, store, sess, events, os.Stderr)
+}
+
+func newRendererProgramWithStderr(cfg *config.Config, toolMgr *tools.ToolManager, eng *engine.Engine, store session.Store, sess *session.Session, events <-chan ui.StreamEvent, stderr io.Writer) (askStreamModel, *tea.Program) {
+	model := newSessionStreamModelWithStderr(cfg, eng, store, sess, events, stderr)
 
 	mainModelName := ""
 	if providerCfg := cfg.GetActiveProviderConfig(); providerCfg != nil {
@@ -814,7 +825,11 @@ func (m askStreamModel) View() tea.View {
 // StreamWithRenderer renders markdown progressively as content streams in.
 // It creates an ask stream program wired to read from events itself.
 func StreamWithRenderer(ctx context.Context, cfg *config.Config, events <-chan ui.StreamEvent, eng *engine.Engine, store session.Store, sess *session.Session) error {
-	model := newSessionStreamModel(cfg, eng, store, sess, events)
+	return streamWithRendererTo(ctx, cfg, events, eng, store, sess, os.Stderr)
+}
+
+func streamWithRendererTo(ctx context.Context, cfg *config.Config, events <-chan ui.StreamEvent, eng *engine.Engine, store session.Store, sess *session.Session, stderr io.Writer) error {
+	model := newSessionStreamModelWithStderr(cfg, eng, store, sess, events, stderr)
 	return RunStreamProgram(ctx, tea.NewProgram(model, tea.WithoutSignalHandler()))
 }
 

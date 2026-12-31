@@ -158,7 +158,6 @@ func (s *serveServer) projectSessionChildren(ctx context.Context, parentID strin
 		return childProjection{}, fmt.Errorf("list child sessions: %w", err)
 	}
 	assignments := sessionactivity.ChildAssignments(ctx, s.store, parentID)
-	childUsage, searchesKnown := sessionactivity.ChildUsage(ctx, s.store, parentID)
 	sort.SliceStable(children, func(i, j int) bool {
 		if children[i].UpdatedAt.Equal(children[j].UpdatedAt) {
 			return children[i].ID < children[j].ID
@@ -172,12 +171,17 @@ func (s *serveServer) projectSessionChildren(ctx context.Context, parentID strin
 	}
 	limit := min(len(children), maxChildRunProjection)
 	projection := childProjection{Items: make([]childRunProjection, 0, limit), Truncated: len(children) > limit}
+	costs := sessioncost.ForChildren(ctx, s.store, parentID, children[:limit])
+	handovers := sessionactivity.ChildHandovers(ctx, s.store, children[:limit])
 	etagItems := make([]childETagSnapshot, 0, limit)
 	for _, child := range children[:limit] {
 		assignment, spawn := assignments[child.ID], spawnProvenance[child.ID]
 		item := childRunProjection{
 			WebSessionMetrics: webSessionMetrics{InputTokens: child.InputTokens, OutputTokens: child.OutputTokens, CachedInputTokens: child.CachedInputTokens, CacheWriteTokens: child.CacheWriteTokens, ToolCalls: child.ToolCalls, LLMTurns: child.LLMTurns},
 			Model:             child.Model,
+			CostUSD:           costs[child.ID].USD,
+			CostPartial:       costs[child.ID].Partial,
+			ModelHandover:     handovers[child.ID],
 			SessionID:         child.ID,
 			ParentSessionID:   parentID,
 			ParentSpawnItemID: spawn.ItemID,
@@ -193,10 +197,6 @@ func (s *serveServer) projectSessionChildren(ctx context.Context, parentID strin
 			StartedAt:         child.CreatedAt.UnixMilli(),
 			ApproximateTimes:  true,
 		}
-		usage := childUsage(child)
-		usage.Billing = sessioncost.RowBilling(child.Provider, child.Model, session.ModelUsage{Model: child.Model, Kind: session.ModelUsageMain})
-		item.CostUSD, item.CostPartial = aggregateCost(child.Model, usage)
-		item.CostPartial = item.CostPartial || !searchesKnown
 		if messages, messagesErr := s.store.GetMessages(ctx, child.ID, 1, 0); messagesErr == nil && len(messages) > 0 {
 			item.TaskSummary = truncateChildText(strings.TrimSpace(messages[0].TextContent), 240)
 		}

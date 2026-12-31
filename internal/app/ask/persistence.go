@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/app/runtime"
@@ -68,7 +69,7 @@ func newAskResponseCompletedCallback(persistence *AssistantPersistence, turnStar
 	}
 }
 
-func newAskTurnCompletedCallback(persistence *AssistantPersistence, store session.Store, sess **session.Session, engine *engine.Engine, turnStart *time.Time, keepReportedWindow bool) engine.TurnCompletedCallback {
+func newAskTurnCompletedCallback(persistence *AssistantPersistence, store session.Store, sess **session.Session, engine *engine.Engine, turnStart *time.Time, keepReportedWindow *atomic.Bool) engine.TurnCompletedCallback {
 	if persistence == nil {
 		return nil
 	}
@@ -96,10 +97,37 @@ func newAskTurnCompletedCallback(persistence *AssistantPersistence, store sessio
 		persistence.reset()
 		runtime.RecordStoreTurnUsage(ctx, store, current.ID, current.Model, session.ModelUsageMain, metrics.Usage(), metrics.ToolCalls)
 		if total, count, window := engine.ContextEstimateSnapshot(); total > 0 {
-			if !keepReportedWindow {
+			if keepReportedWindow == nil || !keepReportedWindow.Load() {
 				window = 0
 			}
 			_ = session.PersistContextEstimate(ctx, store, current, total, count, window)
+		}
+		return nil
+	}
+}
+
+func newAskRuntimeSwitchCallback(persistence *AssistantPersistence, store session.Store, sess **session.Session, keepReportedWindow *atomic.Bool) engine.RuntimeSwitchCallback {
+	return func(ctx context.Context, change engine.RuntimeSwitch) error {
+		if change.Refusal == nil {
+			return nil
+		}
+		if persistence != nil {
+			persistence.reset()
+		}
+		var current *session.Session
+		if sess != nil {
+			current = *sess
+		}
+		if store != nil && current != nil {
+			if _, err := session.PersistRefusalHandover(ctx, store, current.ID, change); err != nil {
+				return err
+			}
+		}
+		if current != nil {
+			session.ApplyRefusalHandover(current, change)
+		}
+		if keepReportedWindow != nil {
+			keepReportedWindow.Store(true)
 		}
 		return nil
 	}
@@ -185,10 +213,13 @@ func PrepareAskPersistenceCallbacks(ctx context.Context, cfg *config.Config, sto
 	if err != nil {
 		return PersistenceCallbacks{}, err
 	}
+	var keepWindow atomic.Bool
+	keepWindow.Store(keepReportedWindow)
 	return PersistenceCallbacks{
 		Persistence:       persistence,
+		RuntimeSwitch:     newAskRuntimeSwitchCallback(persistence, store, sess, &keepWindow),
 		ResponseCompleted: newAskResponseCompletedCallback(persistence, turnStart),
-		TurnCompleted:     newAskTurnCompletedCallback(persistence, store, sess, engine, turnStart, keepReportedWindow),
+		TurnCompleted:     newAskTurnCompletedCallback(persistence, store, sess, engine, turnStart, &keepWindow),
 		SyntheticUser:     newAskSyntheticUserCallback(store, sess, turnStart),
 		AssistantSnapshot: newAskAssistantSnapshotCallback(persistence, turnStart),
 		Compaction:        newAskCompactionCallback(persistence, store, sess, compactionHooks),
@@ -293,6 +324,7 @@ type CompactionHooks struct {
 
 type PersistenceCallbacks struct {
 	Persistence       *AssistantPersistence
+	RuntimeSwitch     engine.RuntimeSwitchCallback
 	ResponseCompleted engine.ResponseCompletedCallback
 	TurnCompleted     engine.TurnCompletedCallback
 	SyntheticUser     func(context.Context, core.Message) error

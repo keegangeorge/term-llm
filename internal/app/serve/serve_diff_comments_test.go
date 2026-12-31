@@ -111,9 +111,9 @@ func TestParseUserMessageContentRejectsDiffCommentAggregatePayloadOverCap(t *tes
 	for i := 0; i < 11; i++ {
 		comment := *testDiffComment()
 		comment.ID = fmt.Sprintf("large-diff-comment-%d", i)
-		comment.LineText = strings.Repeat("a", diffCommentMaxLineBytes)
-		comment.Instruction = strings.Repeat("b", diffCommentMaxInstructionBytes)
-		comment.ContextBefore = []core.DiffCommentContextLine{{Side: "old", Line: 16, Text: strings.Repeat("c", diffCommentMaxLineBytes)}}
+		comment.LineText = strings.Repeat("a", filechanges.DiffCommentMaxLineBytes)
+		comment.Instruction = strings.Repeat("b", filechanges.DiffCommentMaxInstructionBytes)
+		comment.ContextBefore = []core.DiffCommentContextLine{{Side: "old", Line: 16, Text: strings.Repeat("c", filechanges.DiffCommentMaxLineBytes)}}
 		comment.ContextAfter = nil
 		parts = append(parts, map[string]any{"type": "diff_comment", "diff_comment": &comment})
 	}
@@ -190,22 +190,22 @@ func TestParseUserMessageContentRejectsOversizedDiffCommentPayloads(t *testing.T
 		{
 			name: "anchor line",
 			mutate: func(comment *core.DiffComment) {
-				comment.LineText = strings.Repeat("x", diffCommentMaxLineBytes+1)
+				comment.LineText = strings.Repeat("x", filechanges.DiffCommentMaxLineBytes+1)
 			},
 			wantErr: "line_text",
 		},
 		{
 			name: "context line",
 			mutate: func(comment *core.DiffComment) {
-				comment.ContextBefore = []core.DiffCommentContextLine{{Side: "old", Line: 1, Text: strings.Repeat("x", diffCommentMaxLineBytes+1)}}
+				comment.ContextBefore = []core.DiffCommentContextLine{{Side: "old", Line: 1, Text: strings.Repeat("x", filechanges.DiffCommentMaxLineBytes+1)}}
 			},
 			wantErr: "context line text",
 		},
 		{
 			name: "total text",
 			mutate: func(comment *core.DiffComment) {
-				comment.LineText = strings.Repeat("a", diffCommentMaxLineBytes)
-				comment.Instruction = strings.Repeat("b", diffCommentMaxInstructionBytes)
+				comment.LineText = strings.Repeat("a", filechanges.DiffCommentMaxLineBytes)
+				comment.Instruction = strings.Repeat("b", filechanges.DiffCommentMaxInstructionBytes)
 				comment.ContextBefore = make([]core.DiffCommentContextLine, 4)
 				comment.ContextAfter = make([]core.DiffCommentContextLine, 4)
 				for i := range comment.ContextBefore {
@@ -222,7 +222,7 @@ func TestParseUserMessageContentRejectsOversizedDiffCommentPayloads(t *testing.T
 			tt.mutate(comment)
 			raw, err := json.Marshal(comment)
 			must.NoErr(t, err)
-			if _, err := parseDiffCommentPart(raw); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+			if _, err := filechanges.ParseDiffComment(raw); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("error = %v, want containing %q", err, tt.wantErr)
 			}
 		})

@@ -99,7 +99,7 @@ func (m *telegramSessionMgr) prepareRequestHistory(sess *telegramSession, user c
 			sess.activeHistory = llm.InsertConversationStart(sess.activeHistory, sess.history)
 		}
 	}
-	history := sess.history
+	history := stripTelegramReplayPrefix(sess.history, sess.replayBoundary)
 	if sess.activeHistory != nil {
 		history = sess.activeHistory
 	}

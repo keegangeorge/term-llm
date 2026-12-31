@@ -372,6 +372,38 @@ describe('response projection', () => {
     ).toThrow(ResponseProtocolError);
   });
 
+  it('keeps a recorded switch in place from start to outcome', () => {
+    const swap = (status: string, sequence: number, strategy = '') =>
+      event('response.model_switch', sequence, {
+        boundary_id: 'r1:model-swap',
+        from_model: 'opus',
+        to_model: 'sol',
+        swap_status: status,
+        swap_strategy: strategy,
+      });
+    let projection = reduceResponse(
+      initialProjection(run),
+      event('response.model_swap.progress', 1, { stage: 'naive_start' }),
+    );
+    projection = reduceResponse(projection, swap('started', 2));
+    expect(projection.modelSwap?.stage).toBe('naive_start');
+    projection = reduceResponse(
+      projection,
+      event('response.output_text.delta', 3, { delta: 'hello' }),
+    );
+    expect(projection.messages.map((message) => message.role)).toEqual(['model-swap', 'assistant']);
+
+    projection = reduceResponse(projection, swap('succeeded', 4, 'handover'));
+    projection = reduceResponse(projection, event('response.completed', 5));
+    expect(projection.messages.map((message) => message.role)).toEqual(['model-swap', 'assistant']);
+    expect(projection.messages[0]).toMatchObject({
+      id: 'r1:model-swap',
+      toModel: 'sol',
+      swapStatus: 'succeeded',
+      swapStrategy: 'handover',
+    });
+  });
+
   it('does not project terminal model-swap progress below the chronological transcript', () => {
     let projection = reduceResponse(
       initialProjection(run),
@@ -490,6 +522,195 @@ describe('response projection', () => {
       swapStatus: 'started',
       swapStrategy: 'handover',
     });
+  });
+
+  it('projects refusal metadata on response.model_switch with optional fields handled cleanly', () => {
+    const withAll = reduceResponse(
+      initialProjection(run),
+      event('response.model_switch', 1, {
+        boundary_id: 'r1:model-switch:1',
+        from_provider: 'chatgpt',
+        from_model: 'gpt-6.2-sol-medium',
+        to_provider: 'claude-bin',
+        to_model: 'opus-max',
+        swap_status: 'succeeded',
+        swap_strategy: 'refusal',
+        refusal: {
+          type: 'cyber',
+          code: 'cyber_policy',
+          message: 'This content was flagged for possible cybersecurity risk.',
+        },
+      }),
+    );
+    expect(withAll.messages).toEqual([
+      expect.objectContaining({
+        id: 'r1:model-switch:1',
+        role: 'model-swap',
+        fromProvider: 'chatgpt',
+        fromModel: 'gpt-6.2-sol-medium',
+        toProvider: 'claude-bin',
+        toModel: 'opus-max',
+        swapStatus: 'succeeded',
+        swapStrategy: 'refusal',
+        refusal: {
+          type: 'cyber',
+          code: 'cyber_policy',
+          message: 'This content was flagged for possible cybersecurity risk.',
+        },
+      }),
+    ]);
+
+    const emptyRefusal = reduceResponse(
+      initialProjection(run),
+      event('response.model_switch', 1, {
+        boundary_id: 'r1:model-switch:2',
+        from_provider: 'anthropic',
+        from_model: 'sonnet',
+        to_provider: 'grok',
+        to_model: 'grok-4.7-high',
+        swap_status: 'succeeded',
+        swap_strategy: 'refusal',
+        refusal: {},
+      }),
+    );
+    expect(emptyRefusal.messages[0]).toMatchObject({
+      role: 'model-swap',
+      swapStatus: 'succeeded',
+      swapStrategy: 'refusal',
+    });
+    expect(emptyRefusal.messages[0].refusal).toBeUndefined();
+  });
+
+  it('preserves committed prose and tool groups on turn-scoped attempt discard while keeping legacy discard unchanged', () => {
+    let seq = 0;
+    const step = (
+      projection: ReturnType<typeof initialProjection>,
+      type: string,
+      rest: Record<string, unknown> = {},
+    ) => reduceResponse(projection, event(type, ++seq, rest));
+
+    let projection = initialProjection(run);
+    projection = step(projection, 'response.output_text.delta', {
+      assistant_segment_ordinal: 0,
+      delta: 'Checking auth config.',
+    });
+    projection = step(projection, 'response.output_item.added', {
+      item: { type: 'function_call', call_id: 'c1', name: 'read_file' },
+    });
+    projection = step(projection, 'response.tool_exec.end', {
+      call_id: 'c1',
+      tool_name: 'read_file',
+      success: true,
+      output: 'ok',
+    });
+    projection = step(projection, 'response.reasoning.delta', {
+      reasoning_index: 1,
+      delta: 'Provisional thought before refusal',
+    });
+    projection = step(projection, 'response.output_text.new_segment', {
+      assistant_segment_ordinal: 1,
+    });
+    projection = step(projection, 'response.output_text.delta', {
+      assistant_segment_ordinal: 1,
+      delta: 'Provisional text before refusal',
+    });
+    // Uncommitted function call started on the refused turn should also be dropped.
+    projection = step(projection, 'response.output_item.added', {
+      item: { type: 'function_call', call_id: 'uncommitted', name: 'shell' },
+    });
+
+    // Turn-scoped discard (provider_turn_index: 1) keeps turn 0 prose + committed tool group.
+    const afterScoped = step(projection, 'response.attempt.discard', {
+      provider_turn_index: 1,
+    });
+    expect(afterScoped.messages.map((message) => message.role)).toEqual([
+      'assistant',
+      'tool-group',
+    ]);
+    expect(afterScoped.messages[0].content).toBe('Checking auth config.');
+    expect(afterScoped.messages[1].tools?.map((tool) => tool.id)).toEqual(['c1']);
+
+    // Follow with refusal switch and target answer: chronological order is preserved.
+    let handedOver = step(afterScoped, 'response.model_switch', {
+      boundary_id: 'r1:model-switch:1',
+      from_provider: 'chatgpt',
+      from_model: 'gpt-6.2-sol-medium',
+      to_provider: 'claude-bin',
+      to_model: 'opus-max',
+      swap_status: 'succeeded',
+      swap_strategy: 'refusal',
+      refusal: {
+        type: 'cyber',
+        code: 'cyber_policy',
+        message: 'Flagged for cybersecurity risk.',
+      },
+    });
+    handedOver = step(handedOver, 'response.output_text.delta', {
+      assistant_segment_ordinal: 1,
+      delta: 'Safe analysis from target.',
+    });
+    expect(handedOver.messages.map((message) => message.role)).toEqual([
+      'assistant',
+      'tool-group',
+      'model-swap',
+      'assistant',
+    ]);
+    expect(handedOver.messages[3].content).toBe('Safe analysis from target.');
+
+    // Turn 0 discard drops provisional output when there are no earlier tool turns.
+    let turn0 = initialProjection(run);
+    turn0 = reduceResponse(
+      turn0,
+      event('response.reasoning.delta', 1, { reasoning_index: 0, delta: 'Thinking…' }),
+    );
+    turn0 = reduceResponse(
+      turn0,
+      event('response.output_text.delta', 2, { delta: 'Partial turn 0' }),
+    );
+    turn0 = reduceResponse(turn0, event('response.attempt.discard', 3, { provider_turn_index: 0 }));
+    expect(turn0.messages).toEqual([]);
+
+    // Legacy discard without provider_turn_index keeps existing behavior (drops all turn output).
+    const afterLegacy = reduceResponse(
+      projection,
+      event('response.attempt.discard', projection.run.lastSequence + 1),
+    );
+    expect(afterLegacy.messages).toEqual([]);
+
+    // Multi-turn tool loop + steering: provider_turn_index 2 preserves both tool turns and steering.
+    let multi = initialProjection(run);
+    let mseq = 0;
+    const mstep = (type: string, rest: Record<string, unknown> = {}) => {
+      multi = reduceResponse(multi, event(type, ++mseq, rest));
+    };
+    mstep('response.output_text.delta', { assistant_segment_ordinal: 0, delta: 'Turn 0 prose' });
+    mstep('response.output_item.added', {
+      item: { type: 'function_call', call_id: 't1', name: 'read_file' },
+    });
+    mstep('response.tool_exec.end', { call_id: 't1', tool_name: 'read_file', success: true });
+    mstep('response.output_text.new_segment', { assistant_segment_ordinal: 1 });
+    mstep('response.output_text.delta', { assistant_segment_ordinal: 1, delta: 'Turn 1 prose' });
+    mstep('response.output_item.added', {
+      item: { type: 'function_call', call_id: 't2', name: 'grep' },
+    });
+    mstep('response.tool_exec.end', { call_id: 't2', tool_name: 'grep', success: true });
+    mstep('response.steering', { client_message_id: 'steer-1', text: 'also check tests' });
+    mstep('response.output_text.new_segment', { assistant_segment_ordinal: 2 });
+    mstep('response.output_text.delta', {
+      assistant_segment_ordinal: 2,
+      delta: 'Provisional turn 2',
+    });
+    mstep('response.attempt.discard', { provider_turn_index: 2 });
+    expect(multi.messages.map((message) => message.role)).toEqual([
+      'assistant',
+      'tool-group',
+      'assistant',
+      'tool-group',
+      'user',
+    ]);
+    expect(multi.messages[0].content).toBe('Turn 0 prose');
+    expect(multi.messages[2].content).toBe('Turn 1 prose');
+    expect(multi.messages[4].content).toBe('also check tests');
   });
 
   it('projects file-only steering chips without a downloadable URL', () => {

@@ -146,7 +146,7 @@ func (s *serveServer) keepModelsProvider(name, key string, p core.Provider) (cor
 // An edit can race runtime creation or find an active session that cannot
 // yet be evicted. Rebuild it on the next idle turn, not mid-response.
 func (s *serveServer) providerNeedsRefresh(rt *serveRuntime) bool {
-	return rt != nil && s.store != nil && s.modelsProviderFlight.ChangedSince(rt.providerKey, rt.providerEpoch) && !rt.hasActiveActivity()
+	return rt != nil && s.store != nil && s.modelsProviderFlight.ChangedSince(rt.selection().Key, rt.providerEpoch) && !rt.hasActiveActivity()
 }
 
 func (s *serveServer) providerCredentialsChanged(name string) {
@@ -159,7 +159,7 @@ func (s *serveServer) providerCredentialsChanged(name string) {
 	modelcatalog.CleanupProvider(provider)
 	s.modelsCache.Forget(key)
 	if s.sessionMgr != nil && s.store != nil {
-		s.sessionMgr.evictIdle(func(rt *serveRuntime) bool { return rt.providerKey == name })
+		s.sessionMgr.evictIdle(func(rt *serveRuntime) bool { return rt.selection().Key == name })
 	}
 }
 

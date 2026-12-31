@@ -41,8 +41,17 @@ func (r *ContentRenderer) renderEventContent(msg session.Message) string {
 	}
 	from, to := label(change.From), label(change.To)
 	text := "Model switch: " + from + " → " + to
-	if change.Status == "failed" {
-		return text + " — failed; restored " + from
+	switch change.Status {
+	case "failed", "cancelled":
+		return text + " — " + change.Status + "; restored " + from
+	case "interrupted":
+		return text + " — interrupted; continuing on " + from
+	}
+	if marker.Refusal != nil {
+		if first, _, ok := strings.Cut(core.FormatModelSwapMarker(marker), "\n"); ok {
+			return first + "\n" + text + " (after refusal)"
+		}
+		return text + " (after refusal)"
 	}
 	if change.Strategy == "handover" && change.Status != "started" {
 		text += " (handover)"

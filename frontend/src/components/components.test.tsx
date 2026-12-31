@@ -8,7 +8,7 @@ import { APIError } from '../api/client';
 import type { SessionShareResponse } from '../api/endpoints';
 import type { Attachment, Message, ToolCall } from '../domain/types';
 import { activityCell, activitySnapshot } from '../test/activity-fixtures';
-import { NewChatControls, ToolDetails, Transcript } from './Transcript';
+import { LazyModelSwapBoundary, NewChatControls, ToolDetails, Transcript } from './Transcript';
 import { bindTranscriptMedia } from './transcript-media';
 import { Composer, DraftAttachments, preloadComposerCompletions } from './Composer';
 import { DelegationContext, returnToParent } from './DelegationContext';
@@ -27,6 +27,7 @@ import { Lightbox } from './Lightbox';
 import { Overlay } from './Overlay';
 import type { AppConfig } from '../app/config';
 import { initialProjection, reduceResponse } from '../domain/response';
+import { cacheableSession, restoredSession } from '../stores/workspace-cache';
 import { convertServerMessages } from '../domain/transcript';
 import { markdownDocumentBlocks } from '../domain/markdown-document';
 import { readJSON, STORAGE_BASE_KEYS } from '../platform/storage';
@@ -139,6 +140,7 @@ beforeAll(async () => {
     import('../domain/rich-highlight'),
     import('../domain/rich-katex'),
     ToolDetails.preload(),
+    LazyModelSwapBoundary.preload(),
     DraftAttachments.preload(),
     RuntimeSettings.preload(),
     LazyProjectMenu.preload(),
@@ -3673,6 +3675,375 @@ describe('Preact-owned chat surfaces', () => {
     expect(boundary?.textContent).not.toContain('↔');
   });
 
+  it('shows one recorded switch from start to outcome', () => {
+    const store = createStore();
+    const swap = {
+      id: 'response-1:model-swap',
+      boundaryId: 'response-1:model-swap',
+      role: 'model-swap' as const,
+      content: '',
+      created: 4,
+      responseId: 'response-1',
+      fromModel: 'opus',
+      toModel: 'sol',
+      swapStatus: 'started',
+    };
+    const progress = {
+      stage: 'naive_start',
+      content: '',
+      fromProvider: '',
+      fromModel: 'opus',
+      fromEffort: '',
+      toProvider: '',
+      toModel: 'sol',
+      toEffort: '',
+      swapStatus: 'started',
+      swapStrategy: '',
+    };
+    // Like the reducer, keep the strategy on the marker once it is known.
+    const project = (modelSwap?: typeof progress, swapStrategy = modelSwap?.swapStrategy) => {
+      store.runs.value = {
+        s1: {
+          ...initialProjection({
+            responseId: 'response-1',
+            sessionId: 's1',
+            epoch: 1,
+            status: 'streaming',
+            lastSequence: 1,
+            startedRev: 0,
+            reconnects: 0,
+          }),
+          messages: [{ ...swap, swapStrategy }],
+          modelSwap,
+        },
+      };
+    };
+    project(progress);
+    store.runEngine.markResponseTransportActive('s1', 'response-1');
+    const { container } = render(
+      <StoreContext.Provider value={store}>
+        <Transcript />
+      </StoreContext.Provider>,
+    );
+    const dividers = () => container.querySelectorAll('.model-swap-divider');
+    const detail = () => container.querySelector('.model-swap-detail')?.textContent;
+    expect(dividers()).toHaveLength(1);
+    expect(detail()).toBe('switching');
+    act(() => project({ ...progress, stage: 'handover_start', swapStrategy: 'handover' }));
+    expect(dividers()).toHaveLength(1);
+    expect(detail()).toBe('switching via handover');
+    // The first output ends the transient progress, not the marker.
+    act(() => project(undefined, 'handover'));
+    expect(dividers()).toHaveLength(1);
+    expect(detail()).toBe('switching via handover');
+  });
+
+  it.each([
+    ['failed', 'failed'],
+    ['cancelled', 'cancelled'],
+    ['started', 'interrupted'],
+    ['succeeded', undefined],
+  ])('labels a saved %s switch', (swapStatus, label) => {
+    const store = createStore();
+    store.sessions.value[0].messages.push({
+      id: 'swap-1',
+      role: 'model-swap',
+      content: '',
+      created: 4,
+      boundaryId: 'gone:model-swap',
+      fromModel: 'opus',
+      toModel: 'sol',
+      swapStatus,
+    });
+    const { container } = render(
+      <StoreContext.Provider value={store}>
+        <Transcript />
+      </StoreContext.Provider>,
+    );
+    expect(container.querySelector('.model-swap-detail')?.textContent).toBe(label);
+  });
+
+  describe('model switch ownership and updates', () => {
+    const marker = {
+      id: 'durable-switch',
+      durableRowId: 25,
+      boundaryId: 'swap-run:model-swap',
+      role: 'model-swap' as const,
+      created: 4,
+      content: '',
+      fromModel: 'opus',
+      toModel: 'sol',
+      swapStatus: 'started',
+    };
+    const projection = initialProjection({
+      responseId: 'swap-run',
+      sessionId: 's1',
+      epoch: 1,
+      status: 'streaming',
+      lastSequence: 0,
+      startedRev: 0,
+      reconnects: 0,
+    });
+    const progress = {
+      stage: 'naive_start',
+      content: '',
+      fromProvider: '',
+      fromModel: 'opus',
+      fromEffort: '',
+      toProvider: '',
+      toModel: 'sol',
+      toEffort: '',
+      swapStatus: 'started',
+      swapStrategy: '',
+    };
+    const mount = (store: ReturnType<typeof createStore>) => {
+      const { container } = render(
+        <StoreContext.Provider value={store}>
+          <Transcript />
+        </StoreContext.Provider>,
+      );
+      return { container, boundary: () => container.querySelector('.model-swap-divider') };
+    };
+
+    it.each(['model-swap', 'model-switch:2'])(
+      'uses the marker’s own response for interruption (%s)',
+      (suffix) => {
+        const store = createStore();
+        store.sessionStore.patch('s1', {
+          messages: [{ ...marker, boundaryId: `swap-run:${suffix}` }],
+          activeRun: true,
+          activeResponseId: 'different-run',
+        });
+        const { boundary } = mount(store);
+        expect(boundary()?.querySelector('.model-swap-detail')).toHaveTextContent('interrupted');
+        act(() => store.sessionStore.patch('s1', { activeResponseId: 'swap-run' }));
+        expect(boundary()?.querySelector('.model-swap-detail')).toHaveTextContent('switching');
+      },
+    );
+
+    it('defers interruption until browser-cached session state is verified', () => {
+      const store = createStore();
+      const cached = cacheableSession({
+        ...store.sessions.value[0],
+        messageBodiesRev: 4,
+        activeRun: true,
+        activeResponseId: 'swap-run',
+        messages: [{ ...marker, serverSeq: 25 }],
+      });
+      store.sessions.value = [restoredSession(cached!)];
+      store.selectionStore.unverifiedSessions.value = new Set(['s1']);
+      const { boundary } = mount(store);
+      expect(boundary()?.querySelector('.visually-hidden')).toHaveTextContent('Switching');
+      act(() => {
+        store.selectionStore.unverifiedSessions.value = new Set();
+      });
+      expect(boundary()?.querySelector('.model-swap-detail')).toHaveTextContent('interrupted');
+    });
+
+    it.each(['started', 'interrupted', 'cancelled', 'failed', 'succeeded'])(
+      'renders %s when the previous model is unknown',
+      (swapStatus) => {
+        const store = createStore();
+        store.sessionStore.patch('s1', { messages: [{ ...marker, fromModel: '', swapStatus }] });
+        const { boundary } = mount(store);
+        expect(boundary()?.querySelector('.model-swap-from')).toHaveTextContent('previous model');
+        expect(boundary()?.querySelector('.model-swap-to')).toHaveTextContent('sol');
+        expect(boundary()?.querySelector('.visually-hidden')).toHaveTextContent(
+          swapStatus === 'succeeded'
+            ? 'Model changed'
+            : swapStatus === 'started'
+              ? 'interrupted'
+              : swapStatus,
+        );
+      },
+    );
+
+    it('keeps a partial handover pending through an approval prompt', () => {
+      const store = createStore();
+      const event = (type: string, sequence_number: number, fields = {}) => ({
+        type,
+        sequence_number,
+        response_id: 'swap-run',
+        run_epoch: 1,
+        ...fields,
+      });
+      const next = [
+        event('response.model_swap.progress', 1, {
+          stage: 'naive_start',
+          previous_model: 'opus',
+          target_model: 'sol',
+        }),
+        event('response.model_switch', 2, {
+          boundary_id: marker.boundaryId,
+          swap_status: 'started',
+          from_model: 'opus',
+          to_model: 'sol',
+        }),
+        event('response.model_swap.progress', 3, { stage: 'handover_done' }),
+        event('response.output_text.delta', 4, { delta: 'partial' }),
+        event('response.approval.prompt', 5, { approval_id: 'approve' }),
+      ].reduce(reduceResponse, projection);
+      store.sessionStore.patch('s1', { messages: [marker] });
+      store.runs.value = { s1: next };
+      const { boundary } = mount(store);
+      expect(boundary()?.querySelector('.visually-hidden')).toHaveTextContent(
+        'Switching from opus to sol using handover',
+      );
+      expect(boundary()?.querySelector('.model-swap-detail')).toHaveTextContent(
+        'switching via handover',
+      );
+    });
+
+    it('uses the durable divider when it arrives ahead of the live marker', () => {
+      const store = createStore();
+      store.sessionStore.patch('s1', { messages: [marker] });
+      store.runs.value = { s1: { ...projection, modelSwap: progress } };
+      const { container, boundary } = mount(store);
+      expect(container.querySelectorAll('.model-swap-divider')).toHaveLength(1);
+      expect(boundary()).toHaveAttribute('data-durable-id', '25');
+      expect(boundary()?.querySelector('.model-swap-detail')).toHaveTextContent('switching');
+    });
+
+    it('announces progress and settlement in one stable status without announcing history', () => {
+      const store = createStore();
+      store.sessionStore.patch('s1', {
+        messages: [
+          { ...marker, id: 'old-switch', boundaryId: 'old:model-swap', swapStatus: 'succeeded' },
+        ],
+      });
+      const { container } = mount(store);
+      const status = container.querySelector('.model-swap-status');
+      expect(status).toHaveAttribute('role', 'status');
+      expect(status).toBeEmptyDOMElement();
+      act(() => {
+        store.runs.value = { s1: { ...projection, modelSwap: progress } };
+      });
+      expect(status).toHaveTextContent('Switching from opus to sol');
+      act(() => {
+        store.runs.value = {
+          s1: {
+            ...projection,
+            messages: [{ ...marker, swapStrategy: 'handover' }],
+            modelSwap: { ...progress, stage: 'handover_start', swapStrategy: 'handover' },
+          },
+        };
+      });
+      expect(status).toHaveTextContent('Switching from opus to sol using handover');
+      act(() => {
+        store.runs.value = {
+          s1: {
+            ...projection,
+            messages: [{ ...marker, swapStatus: 'failed' }],
+          },
+        };
+      });
+      expect(status).toHaveTextContent('failed; continuing on opus');
+      expect(container.querySelectorAll('.model-swap-status')).toHaveLength(1);
+      expect(container.querySelector('.model-swap-status')).toBe(status);
+      expect(
+        container
+          .querySelector('[data-message-id="old-switch"]')
+          ?.closest('[role="status"], [aria-live]'),
+      ).toBeNull();
+    });
+
+    it.each(['started', 'succeeded'])(
+      'uses the response owner of an adopted tool-run %s boundary',
+      (swapStatus) => {
+        const store = createStore();
+        const boundaryId = 'toolrun_cc19f_1:model-switch:1';
+        store.sessionStore.patch('s1', { messages: [{ ...marker, boundaryId, swapStatus }] });
+        const next = reduceResponse(projection, {
+          type: 'response.model_switch',
+          response_id: 'swap-run',
+          run_epoch: 1,
+          sequence_number: 1,
+          boundary_id: boundaryId,
+          from_model: 'opus',
+          to_model: 'sol',
+          swap_status: swapStatus,
+        });
+        store.runs.value = { s1: next };
+        const { container, boundary } = mount(store);
+        expect(boundary()).toHaveAttribute('data-durable-id', '25');
+        expect(container.querySelector('.model-swap-status')).toHaveTextContent(
+          swapStatus === 'started'
+            ? 'Switching from opus to sol'
+            : 'Model changed from opus to sol',
+        );
+        if (swapStatus === 'started') {
+          expect(boundary()?.querySelector('.model-swap-detail')).toHaveTextContent('switching');
+          act(() => {
+            store.runs.value = { s1: { ...next, run: { ...next.run, status: 'completed' } } };
+          });
+          expect(boundary()?.querySelector('.model-swap-detail')).toHaveTextContent('interrupted');
+        }
+      },
+    );
+
+    it('distinguishes switching via handover from a committed handover', () => {
+      const store = createStore();
+      const pending = { ...marker, swapStrategy: 'handover' };
+      store.sessionStore.patch('s1', { messages: [pending] });
+      store.runs.value = { s1: { ...projection, messages: [pending] } };
+      const { boundary } = mount(store);
+      const detail = () => boundary()?.querySelector('.model-swap-detail')?.textContent;
+      expect(detail()).toBe('switching via handover');
+      act(() => {
+        store.runs.value = {
+          s1: { ...projection, messages: [{ ...pending, swapStatus: 'succeeded' }] },
+        };
+      });
+      expect(detail()).toBe('handover');
+    });
+
+    it('shows a legacy started marker without a boundary ID as applied', () => {
+      const store = createStore();
+      store.sessionStore.patch('s1', {
+        messages: [{ ...marker, boundaryId: undefined, swapStrategy: 'handover' }],
+      });
+      const { boundary } = mount(store);
+      expect(boundary()?.querySelector('.visually-hidden')).toHaveTextContent(
+        'Model changed from opus to sol',
+      );
+      expect(boundary()?.querySelector('.model-swap-detail')).toHaveTextContent(/^handover$/);
+    });
+
+    it.each(['started', 'succeeded'])(
+      'refreshes a %s switch in an open history window without replacing its row',
+      (swapStatus) => {
+        const store = createStore();
+        store.sessionStore.patch('s1', { activeResponseId: 'swap-run' });
+        store.selectionStore.setTranscriptJump({
+          sessionId: 's1',
+          rev: 2,
+          targetId: 25,
+          messages: [{ ...marker, swapStatus }],
+        });
+        const { boundary } = mount(store);
+        act(() => {
+          store.runs.value = {
+            s1: {
+              ...projection,
+              messages: [{ ...marker, id: marker.boundaryId, swapStatus: 'failed' }],
+            },
+          };
+        });
+        expect(boundary()?.querySelector('.model-swap-detail')).toHaveTextContent('failed');
+        act(() => {
+          store.sessionStore.patch('s1', {
+            activeResponseId: null,
+            messageBodiesRev: 3,
+            messages: [{ ...marker, swapStatus: 'failed' }],
+          });
+          store.runs.value = {};
+        });
+        expect(boundary()).toHaveAttribute('data-durable-id', '25');
+        expect(boundary()?.querySelector('.model-swap-detail')).toHaveTextContent('failed');
+      },
+    );
+  });
+
   it('renders a live model switch with the same structured boundary', () => {
     const store = createStore();
     store.runs.value = {
@@ -3709,9 +4080,9 @@ describe('Preact-owned chat surfaces', () => {
       </StoreContext.Provider>,
     );
 
-    const boundary = container.querySelector('.model-swap-divider[role="status"]');
+    const boundary = container.querySelector('.model-swap-divider.transient');
     expect(boundary).toHaveClass('model-swap-divider', 'transient');
-    expect(boundary?.querySelector('.visually-hidden')).toHaveTextContent(
+    expect(container.querySelector('.model-swap-status')).toHaveTextContent(
       'Switching from chatgpt:gpt-6-astra to chatgpt:gpt-5.6-sol',
     );
     expect(boundary?.querySelector('.model-swap-from')).toHaveTextContent('chatgpt:gpt-6-astra');
@@ -3733,11 +4104,13 @@ describe('Preact-owned chat surfaces', () => {
         },
       };
     });
-    const handover = container.querySelector('.model-swap-divider[role="status"]');
-    expect(handover?.querySelector('.visually-hidden')).toHaveTextContent(
+    const handover = container.querySelector('.model-swap-divider.transient');
+    expect(container.querySelector('.model-swap-status')).toHaveTextContent(
       'Switching from chatgpt:gpt-6-astra to chatgpt:gpt-5.6-sol using handover',
     );
-    expect(handover?.querySelector('.model-swap-detail')).toHaveTextContent('handover');
+    expect(handover?.querySelector('.model-swap-detail')).toHaveTextContent(
+      'switching via handover',
+    );
   });
 
   it('shows the active plan step as the live response activity', () => {
@@ -12754,7 +13127,7 @@ describe('transcript audio cards', () => {
     const { container } = mount(store);
     const audio = container.querySelector('audio')!;
     fireEvent.error(audio);
-    expect(screen.getByRole('status')).toHaveTextContent(
+    expect(within(audio.closest('.audio-media-card')!).getByRole('status')).toHaveTextContent(
       'Download the audio to listen in another player.',
     );
     expect(screen.getByRole('link', { name: 'Download audio' })).toBeVisible();

@@ -298,6 +298,7 @@ func (r *responseRun) appendTextDeltaSegmentEvent(outputIndex, segmentOrdinal in
 		return err
 	}
 
+	r.recoveryEvents = wire.ClearModelSwapProgress(r.recoveryEvents)
 	if delta != "" {
 		r.closeToolGroupLocked()
 		idx := r.ensureAssistantMessageLocked(segmentOrdinal)

@@ -17,6 +17,10 @@ func ResponseRuntimeMetadata(event string, payload map[string]any, provider, mod
 			return provider, model, effort, effortSet
 		}
 	case "response.model_switch":
+		// A started, abandoned or superseded switch does not change the session's runtime.
+		if status := responseString(payload["swap_status"]); payload["superseded"] == true || status != "" && status != "succeeded" {
+			return provider, model, effort, effortSet
+		}
 		source = payload
 	case "response.model_swap.progress":
 		var prefix string
@@ -77,11 +81,13 @@ func responseMap(v any) map[string]any {
 
 // ClearsModelSwapProgress reports events that replace transient handover status
 // with output or a terminal result, matching the browser's response reducer.
-func ClearsModelSwapProgress(event string) bool {
+func ClearsModelSwapProgress(event string, payload map[string]any) bool {
 	switch event {
+	case "response.model_switch":
+		return responseString(payload["swap_status"]) != "started"
 	case "response.output_text.new_segment", "response.output_text.delta", "response.reasoning.delta",
 		"response.output_item.added", "response.output_item.done", "response.tool_exec.start", "response.tool_exec.end",
-		"response.attempt.discard", "response.model_switch", "response.completed", "response.cancelled", "response.failed":
+		"response.attempt.discard", "response.completed", "response.cancelled", "response.failed":
 		return true
 	}
 	return false

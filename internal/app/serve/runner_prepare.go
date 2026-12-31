@@ -12,7 +12,6 @@ import (
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
-	"github.com/term-llm/term-llm/internal/modelpolicy"
 	runpkg "github.com/term-llm/term-llm/internal/run"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/skills"
@@ -68,7 +67,7 @@ func selectedRunnerProvider(cfg *config.Config, selected appruntime.ModelSelecti
 	return provider, nil
 }
 
-func (r *cmdRunner) prepareRunnerEngine(cfg *config.Config, req *runpkg.Request, agent *agents.Agent, settings *SessionSettings, provider core.Provider, selected appruntime.ModelSelection, policy modelpolicy.Policy, store session.Store, approval runapproval.ResolvedMode, wireSpawn func(*config.Config, *tools.ToolManager, bool) error, skillsSetup *skills.Setup) (*engine.Engine, *tools.ToolManager, error) {
+func (r *cmdRunner) prepareRunnerEngine(cfg *config.Config, req *runpkg.Request, agent *agents.Agent, settings *SessionSettings, provider core.Provider, selected appruntime.ModelSelection, store session.Store, approval runapproval.ResolvedMode, wireSpawn func(*config.Config, *tools.ToolManager, bool) error, skillsSetup *skills.Setup) (*engine.Engine, *tools.ToolManager, error) {
 	if req.Engine != nil {
 		req.Engine.ConfigureContextManagement(provider, cfg.DefaultProvider, selected.Model, cfg.AutoCompact)
 		return req.Engine, nil, nil
@@ -83,14 +82,6 @@ func (r *cmdRunner) prepareRunnerEngine(cfg *config.Config, req *runpkg.Request,
 	}
 	wireRunnerSessionHooks(cfg, store, *req, provider, eng, toolMgr)
 	if toolMgr != nil {
-		state := func() (modelpolicy.Policy, runpkg.ParentModel) {
-			return policy, runpkg.ParentModel{Provider: selected.Provider, Model: selected.Model}
-		}
-		toolMgr.Registry.SetAgentModelAdmission(state, func(ctx context.Context, name, model string, inherited modelpolicy.Policy, parent runpkg.ParentModel) error {
-			checker := &cmdRunner{baseCfg: r.baseCfg}
-			_, _, _, _, err := checker.resolveRunModel(ctx, runpkg.Request{AgentName: name, Model: model, ModelPolicy: inherited, ParentModel: parent})
-			return err
-		})
 		toolMgr.Registry.SetPlanStore(store)
 	}
 	if runnerHasAgentOutputTool(agent, req.Platform, settings.ExcludeTools) {
@@ -125,6 +116,7 @@ func (r *cmdRunner) bindRunnerSink(rt *serveRuntime, req *runpkg.Request, agent 
 		}
 	}
 	rt.assistantSnapshotCB = req.OnAssistantSnapshot
+	rt.runtimeSwitchCB = req.OnRuntimeSwitch
 	rt.responseCompletedCB = req.OnResponseCompleted
 	rt.turnCompletedCB = req.OnTurnCompleted
 	rt.compactionCB = req.OnCompaction

@@ -269,7 +269,7 @@ func TestRunSwarmSharesOrdinaryAgentSlots(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := tool.RunSwarm(ctx, json.RawMessage(`{"agents":[{"agent":"developer","prompt":"swarm task","count":3}],"concurrency":3,"tools":[]}`), func(func() error) {})
+		_, err := tool.RunSwarm(ctx, json.RawMessage(`{"agents":[{"agent":"developer","prompt":"swarm task","count":3}],"concurrency":3}`), func(func() error) {})
 		done <- err
 	}()
 	awaitSwarmTestSignal(t, ctx, swarmEntered, "first swarm child")

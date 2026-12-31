@@ -53,7 +53,7 @@ func (d *serveLiveDelegator) maybeAttachLiveHandover(ctx context.Context, runtim
 	msg.VoiceInput = &core.VoiceInput{Source: "live"}
 	provider := runtimeProviderKey(runtime)
 	msg = d.live.vision.Attach(ctx, sessionID, delegationID, provider, model, msg.DisplayText, msg, d.live.handoverEvent(sessionID, "live.frames_requested"))
-	if !llm.ProviderSupportsNativeAudioInput(ctx, d.server.cfgRef, provider, model, runtime.provider) {
+	if !llm.ProviderSupportsNativeAudioInput(ctx, d.server.cfgRef, provider, model, runtime.selection().Provider) {
 		msg.VoiceInput.Reason = "unsupported"
 		return msg
 	}

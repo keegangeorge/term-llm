@@ -667,6 +667,39 @@ func TestLoadMessagesForMining_UsesSequencePagination(t *testing.T) {
 	}
 }
 
+func TestLoadMessagesForMiningSkipsCompactionTailAndAdvancesCursor(t *testing.T) {
+	store := sessiontest.New(t)
+	ctx := t.Context()
+	sess := &session.Session{ID: session.NewID(), Provider: "mock", Model: "old"}
+	must.NoErr(t, store.Create(ctx, sess))
+	add := func(message core.Message, tail bool) {
+		t.Helper()
+		row := session.NewMessage(sess.ID, message, -1)
+		row.CompactionTail = tail
+		must.NoErr(t, store.AddMessage(ctx, sess.ID, row))
+	}
+	add(core.UserText("switch trigger"), false)
+	add(core.UserText("handover briefing"), false)
+	add(core.AssistantText("synthetic acknowledgement"), true)
+	add(core.UserText("switch trigger"), true)
+	add(core.AssistantText("target answer"), false)
+	add(core.AssistantText("target answer"), true)
+
+	opts := MineOptions{Env: testEnv("", ""), PromptMaxTokens: 1 << 30, BatchSize: 2}
+	got, err := opts.loadMessagesForMining(ctx, store, memoryMineCandidate{Session: sess, Agent: "jarvis"}, 0, "")
+	must.NoErr(t, err)
+	var texts []string
+	for _, msg := range got.Messages {
+		texts = append(texts, msg.TextContent)
+	}
+	if strings.Join(texts, "|") != "switch trigger|handover briefing|target answer" {
+		t.Fatalf("evidence = %q", texts)
+	}
+	if got.NextOffset != 6 {
+		t.Fatalf("NextOffset = %d, want 6", got.NextOffset)
+	}
+}
+
 func TestLoadMessagesForMiningPersistsNextSequenceWithGaps(t *testing.T) {
 	opts := MineOptions{Env: testEnv("", ""), PromptMaxTokens: 1 << 30, BatchSize: 2, MaxMessages: 0}
 	ctx := context.Background()

@@ -445,3 +445,13 @@ func (e *responsesAPIEventError) protocolError() string {
 	}
 	return fmt.Sprintf("Responses API error: %s", e.APIError.Message)
 }
+
+func (e *responsesAPIEventError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	if refusal := classifyResponsesError(e.APIError, e.diagnosticText); refusal != nil {
+		return refusal
+	}
+	return nil
+}

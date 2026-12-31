@@ -324,13 +324,10 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 			}
 			// A child's cmdRunner must pass the host observer on to grandchildren.
 			spawnRunner.SetChildRunObserver(r.defaults.ChildRunObserver)
-			spawnRunner.SetModelPolicySource(func() ParentModelState {
-				return ParentModelState{Policy: policies.Effective, Provider: selected.Provider, Model: selected.Model}
-			})
 			return nil
 		}
 	}
-	engine, toolMgr, err := r.prepareRunnerEngine(cfg, &req, agent, &settings, provider, selected, policies.Effective, store, approval, wireSpawn, skillsSetup)
+	engine, toolMgr, err := r.prepareRunnerEngine(cfg, &req, agent, &settings, provider, selected, store, approval, wireSpawn, skillsSetup)
 	if err != nil {
 		return nil, err
 	}
@@ -391,6 +388,10 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		extensionBuilder:    agent != nil && agent.Name == "extension-builder" && agent.Source == agents.SourceBuiltin,
 		platform:            templatePlatform(req.Platform),
 	}
+	wireAgentModelAdmission(r.baseCfg, toolMgr, spawnRunner, func() (modelpolicy.Policy, runpkg.ParentModel) {
+		current := runtime.selection()
+		return runtime.modelPolicy, runpkg.ParentModel{Provider: current.Key, Model: current.Model}
+	})
 	r.bindRunnerSink(runtime, &req, agent, sink)
 	if err := r.bindRunnerSession(ctx, runtime, &req, store); err != nil {
 		return nil, err
@@ -635,10 +636,6 @@ func (r *cmdRunner) runProgressive(ctx context.Context, runtime *serveRuntime, e
 	}
 	llmReq.Messages = messages
 
-	persistResponseCompleted := req.OnResponseCompleted
-	persistTurnCompleted := req.OnTurnCompleted
-	persistSyntheticUserMessage := req.OnSyntheticUserMessage
-	turnStartTime := time.Now()
 	persistStore := store
 	if req.DisableRuntimePersistence {
 		persistStore = nil
@@ -652,62 +649,19 @@ func (r *cmdRunner) runProgressive(ctx context.Context, runtime *serveRuntime, e
 			runtime.persistStatus(ctx, sess.ID, session.StatusError)
 			return runpkg.Result{}, fmt.Errorf("%w: %w", errServeSessionPersistence, err)
 		}
-		persistResponseCompleted = func(cbCtx context.Context, turnIndex int, assistantMsg core.Message, metrics core.TurnMetrics) error {
-			sessionMsg := session.NewMessage(sess.ID, assistantMsg, -1)
-			sessionMsg.DurationMs = time.Since(turnStartTime).Milliseconds()
-			if err := persistStore.AddMessage(cbCtx, sess.ID, sessionMsg); err != nil {
-				return err
-			}
-			if req.OnResponseCompleted != nil {
-				return req.OnResponseCompleted(cbCtx, turnIndex, assistantMsg, metrics)
-			}
-			return nil
-		}
-		persistTurnCompleted = func(cbCtx context.Context, turnIndex int, turnMessages []core.Message, metrics core.TurnMetrics) error {
-			for _, msg := range turnMessages {
-				sessionMsg := session.NewMessage(sess.ID, msg, -1)
-				if msg.Role == core.RoleAssistant {
-					sessionMsg.DurationMs = time.Since(turnStartTime).Milliseconds()
-				}
-				if err := persistStore.AddMessage(cbCtx, sess.ID, sessionMsg); err != nil {
-					return err
-				}
-			}
-			if err := persistStore.UpdateMetrics(cbCtx, sess.ID, 1, metrics.ToolCalls, metrics.InputTokens, metrics.OutputTokens, metrics.CachedInputTokens, metrics.CacheWriteTokens); err != nil {
-				runtimeoutput.Logf("[runner] session UpdateMetrics failed for %s: %v", sess.ID, err)
-			} else {
-				appruntime.RecordStoreModelUsage(cbCtx, persistStore, sess.ID, sess.Model, session.ModelUsageMain, metrics.Usage(), 1, metrics.ToolCalls)
-			}
-			if total, count, window := engine.ContextEstimateSnapshotFor(cmp.Or(sess.ProviderKey, sess.Provider), sess.Model); total > 0 {
-				if err := persistStore.UpdateContextEstimate(cbCtx, sess.ID, total, count, window); err != nil {
-					runtimeoutput.Logf("[runner] session UpdateContextEstimate failed for %s: %v", sess.ID, err)
-				}
-			}
-			if req.OnTurnCompleted != nil {
-				return req.OnTurnCompleted(cbCtx, turnIndex, turnMessages, metrics)
-			}
-			return nil
-		}
-		persistSyntheticUserMessage = func(cbCtx context.Context, msg core.Message) error {
-			turnStartTime = time.Now()
-			if err := persistStore.AddMessage(cbCtx, sess.ID, session.NewMessage(sess.ID, msg, -1)); err != nil {
-				return err
-			}
-			if req.OnSyntheticUserMessage != nil {
-				return req.OnSyntheticUserMessage(cbCtx, msg)
-			}
-			return nil
-		}
+		req = appruntime.WithProgressivePersistence(req, engine, persistStore, sess)
 	}
 
+	engine.SetRuntimeSwitchCallback(runtime.progressiveSwitch(req.OnRuntimeSwitch))
+	defer engine.SetRuntimeSwitchCallback(nil)
 	progressiveResult, err := progressive.RunSession(ctx, engine, llmReq, progressive.RunOptions{
 		StopWhen:               progressive.StopWhen(strings.TrimSpace(req.Progressive.StopWhen)),
 		ContinueWith:           req.Progressive.ContinueWith,
 		SessionID:              req.SessionID,
 		ForceNamedFinalization: provider != nil && provider.Capabilities().SupportsToolChoice,
-		OnSyntheticUserMessage: persistSyntheticUserMessage,
-		OnResponseCompleted:    persistResponseCompleted,
-		OnTurnCompleted:        persistTurnCompleted,
+		OnSyntheticUserMessage: req.OnSyntheticUserMessage,
+		OnResponseCompleted:    req.OnResponseCompleted,
+		OnTurnCompleted:        req.OnTurnCompleted,
 		OnEvent: func(ev core.Event) error {
 			return collector.Event(ev)
 		},
@@ -725,10 +679,11 @@ func (r *cmdRunner) runProgressive(ctx context.Context, runtime *serveRuntime, e
 		_ = persistStore.SetCurrent(context.Background(), sess.ID)
 	}
 	result := collector.Result(req.SessionID)
+	provider = runtime.selection().Provider
 	if provider != nil {
 		result.Provider = provider.Name()
 	}
-	result.Model = runtime.defaultModel
+	result.Model = runtime.selection().Model
 	result.Engine = engine
 	result.ProviderInstance = provider
 	result.Progressive = progressiveToRunResult(progressiveResult)

@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/term-llm/term-llm/internal/formatutil"
+	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/tools/agentdto"
 	"github.com/term-llm/term-llm/internal/tools/agentwait"
@@ -21,12 +22,13 @@ const maxResultTargets = 8
 // allowlisted from that receipt: never output, errors, prompts or a live
 // lookup, so a later relabel cannot repaint history.
 type AgentTarget struct {
-	AgentID                 string `json:"agent_id"`
-	Handle                  string `json:"handle,omitempty"`
-	Label                   string `json:"label,omitempty"`
-	AgentName               string `json:"agent_name,omitempty"`
-	RunGeneration           int64  `json:"run_generation,omitempty"`
-	InterventionDisposition string `json:"intervention_disposition,omitempty"`
+	AgentID                 string                  `json:"agent_id"`
+	Handle                  string                  `json:"handle,omitempty"`
+	Label                   string                  `json:"label,omitempty"`
+	AgentName               string                  `json:"agent_name,omitempty"`
+	RunGeneration           int64                   `json:"run_generation,omitempty"`
+	InterventionDisposition string                  `json:"intervention_disposition,omitempty"`
+	ModelHandover           *agentdto.ModelHandover `json:"model_handover,omitempty"`
 }
 
 // ResultTargets keeps the receipt's original order of children that validate
@@ -37,13 +39,8 @@ func ResultTargets(name, content string, validate func(id string) string) ([]str
 		return nil, nil
 	}
 	type receipt struct {
-		AgentID                 string `json:"agent_id"`
-		SessionID               string `json:"session_id"`
-		Handle                  string `json:"handle"`
-		Label                   string `json:"label"`
-		AgentName               string `json:"agent_name"`
-		RunGeneration           int64  `json:"run_generation"`
-		InterventionDisposition string `json:"intervention_disposition"`
+		AgentTarget
+		SessionID string `json:"session_id"`
 	}
 	var results []receipt
 	if name == agentwait.WaitToolName {
@@ -73,6 +70,7 @@ func ResultTargets(name, content string, validate func(id string) string) ([]str
 		if session.ValidAgentHandle(result.Handle) {
 			target.Handle = result.Handle
 		}
+		target.ModelHandover = boundedHandover(result.ModelHandover)
 		target.AgentName = boundedText(strings.TrimSpace(result.AgentName), 256)
 		switch result.InterventionDisposition {
 		case agentdto.InterventionQueued, agentdto.InterventionConsumed, agentdto.InterventionUndelivered, agentdto.InterventionMixed:
@@ -117,6 +115,48 @@ func ChildAssignments(ctx context.Context, store session.Store, parentID string)
 		if run.ParentSessionID == parentID {
 			run.Label = formatutil.NormalizeDisplayLabel(run.Label)
 			out[run.ID] = run
+		}
+	}
+	return out
+}
+
+func boundedHandover(h *agentdto.ModelHandover) *agentdto.ModelHandover {
+	if h == nil || h.ToModel == "" {
+		return nil
+	}
+	h.FromModel, h.ToModel = boundedText(h.FromModel, 256), boundedText(h.ToModel, 256)
+	h.FromProvider, h.ToProvider = boundedText(h.FromProvider, 256), boundedText(h.ToProvider, 256)
+	if r := h.Refusal; r != nil {
+		r.Type, r.Code = boundedText(r.Type, 64), boundedText(r.Code, 128)
+	}
+	return h
+}
+
+// ChildHandovers projects the effective switch even before the parent collects
+// a receipt, or when that receipt isn't in the loaded transcript window.
+func ChildHandovers(ctx context.Context, store session.Store, children []session.SessionSummary) map[string]*agentdto.ModelHandover {
+	reader, ok := session.AsAgentRunStore(store).(session.EventMessageStore)
+	if !ok || len(children) == 0 {
+		return nil
+	}
+	ids := make([]string, len(children))
+	for i, child := range children {
+		ids[i] = child.ID
+	}
+	events, err := reader.GetEventMessages(ctx, ids)
+	if err != nil {
+		return nil
+	}
+	out := make(map[string]*agentdto.ModelHandover)
+	for _, row := range events {
+		marker, ok := core.ParseModelSwapMarker(row.ToLLMMessage())
+		if !ok || marker.Status != "" && marker.Status != core.ModelSwapSucceeded {
+			continue
+		}
+		if h := agentdto.ModelHandoverFromMarker(marker); h != nil {
+			out[row.SessionID] = h
+		} else if marker.FromProvider != marker.ToProvider || marker.FromModel != marker.ToModel {
+			delete(out, row.SessionID)
 		}
 	}
 	return out

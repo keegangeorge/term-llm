@@ -3,9 +3,11 @@ package engine
 import (
 	"context"
 	"errors"
+	"strings"
+
 	"github.com/term-llm/term-llm/internal/llm/core"
 	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
-	"strings"
+	"github.com/term-llm/term-llm/internal/llm/engine/refusalhandover"
 
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
 )
@@ -52,12 +54,13 @@ func (r *engineUncommittedRetry) retry(cause error) (bool, error) {
 
 type engineStreamFailureContext struct {
 	ctx                                                                    context.Context
+	provider                                                               core.Provider
 	req                                                                    *core.Request
 	send                                                                   corestream.Sender
 	closeStream                                                            func()
 	compaction                                                             *runCompactionController
-	originalTools                                                          []core.ToolSpec
-	originalToolChoice                                                     core.ToolChoice
+	originalTools                                                          *[]core.ToolSpec
+	originalToolChoice                                                     *core.ToolChoice
 	recoveredToolWork                                                      *bool
 	recoveredAtMessageCount                                                *int
 	toolCalls, syncToolCalls                                               *[]core.ToolCall
@@ -66,6 +69,9 @@ type engineStreamFailureContext struct {
 	finishSyncToolsAfterStreamFailure                                      func(error)
 	planner                                                                core.ToolSurfacePlanner
 	runID                                                                  string
+	modelSwitchOrdinal                                                     *int
+	handover                                                               *refusalhandover.State
+	attempt                                                                int
 	retry                                                                  engineUncommittedRetry
 	recovery                                                               *engineTurnRecovery
 	recoveryCompleted                                                      *bool
@@ -79,7 +85,7 @@ func (e *Engine) handleChaosStreamFailure(f *engineStreamFailureContext, chaosEr
 	scratchpadCommitted, scratchpadHasDiscardableOutput := *f.scratchpadCommitted, *f.scratchpadHasDiscardableOutput
 	finishSyncToolsAfterStreamFailure := f.finishSyncToolsAfterStreamFailure
 	requestNativeFallback := func(cause error, committed bool) (bool, string) {
-		return e.requestNativeToolFallback(f.req, f.planner, f.runID, cause, committed)
+		return e.requestNativeToolFallback(f.provider, f.req, f.planner, f.runID, cause, committed)
 	}
 	retryUncommittedAttempt := f.retry.retry
 	recoverCommittedToolWork := func(cause error) (bool, error) {
@@ -117,111 +123,59 @@ func (e *Engine) handleChaosStreamFailure(f *engineStreamFailureContext, chaosEr
 }
 
 func (e *Engine) handleReceiveStreamFailure(f *engineStreamFailureContext, err error) error {
-	req, send := f.req, f.send
-	compaction := f.compaction
-	originalTools, originalToolChoice := f.originalTools, f.originalToolChoice
-	recoveredToolWork, recoveredAtMessageCount := *f.recoveredToolWork, *f.recoveredAtMessageCount
-	toolCalls := *f.toolCalls
-	syncToolsExecuted := *f.syncToolsExecuted
-	scratchpadCommitted, scratchpadHasDiscardableOutput := *f.scratchpadCommitted, *f.scratchpadHasDiscardableOutput
-	finishSyncToolsAfterStreamFailure := f.finishSyncToolsAfterStreamFailure
-	requestNativeFallback := func(cause error, committed bool) (bool, string) {
-		return e.requestNativeToolFallback(f.req, f.planner, f.runID, cause, committed)
-	}
-	retryUncommittedAttempt := f.retry.retry
-	recoverCommittedToolWork := func(cause error) (bool, error) {
-		return e.recoverCommittedTurn(f.recovery, cause)
-	}
-	finishSyncToolsAfterStreamFailure(err)
-	f.closeStream()
-	if retry, overflowErr := compaction.recoverOverflow(f, err); overflowErr != nil {
-		return overflowErr
-	} else if retry {
-		return errEngineTurnRetry
-	}
-	if recoveredToolWork && len(req.Messages) == recoveredAtMessageCount && len(toolCalls) == 0 && !syncToolsExecuted {
-		return err
-	}
-	if fallback, reason := requestNativeFallback(err, scratchpadCommitted || len(toolCalls) > 0 || syncToolsExecuted); fallback {
-		if scratchpadHasDiscardableOutput {
-			if sendErr := send.Send(core.Event{Type: core.EventAttemptDiscard}); sendErr != nil {
-				return sendErr
-			}
-		}
-		if sendErr := send.Send(core.Event{Type: core.EventPhase, Text: core.WarningPhasePrefix + reason}); sendErr != nil {
-			return sendErr
-		}
-		return errEngineTurnRetry
-	}
-	if retried, retryErr := retryUncommittedAttempt(err); retryErr != nil {
-		return retryErr
-	} else if retried {
-		return errEngineTurnRetry
-	}
-	if recovered, recoverErr := recoverCommittedToolWork(err); recoverErr != nil {
-		return recoverErr
-	} else if *f.recoveryCompleted {
-		return nil
-	} else if recovered {
-		return errEngineTurnAdvance
-	}
-	if compaction.softActive {
-		compaction.restoreSoftFailure(originalTools, originalToolChoice, err)
-	}
-	return err
+	return e.handleTurnStreamFailure(f, err)
 }
 
 func (e *Engine) handleEventStreamFailure(f *engineStreamFailureContext, eventErr error) error {
-	req, send := f.req, f.send
-	compaction := f.compaction
-	originalTools, originalToolChoice := f.originalTools, f.originalToolChoice
-	recoveredToolWork, recoveredAtMessageCount := *f.recoveredToolWork, *f.recoveredAtMessageCount
-	toolCalls := *f.toolCalls
-	syncToolsExecuted := *f.syncToolsExecuted
-	scratchpadCommitted, scratchpadHasDiscardableOutput := *f.scratchpadCommitted, *f.scratchpadHasDiscardableOutput
-	finishSyncToolsAfterStreamFailure := f.finishSyncToolsAfterStreamFailure
-	requestNativeFallback := func(cause error, committed bool) (bool, string) {
-		return e.requestNativeToolFallback(f.req, f.planner, f.runID, cause, committed)
-	}
-	retryUncommittedAttempt := f.retry.retry
-	recoverCommittedToolWork := func(cause error) (bool, error) {
-		return e.recoverCommittedTurn(f.recovery, cause)
-	}
-	finishSyncToolsAfterStreamFailure(eventErr)
+	return e.handleTurnStreamFailure(f, eventErr)
+}
+
+func (e *Engine) handleTurnStreamFailure(f *engineStreamFailureContext, cause error) error {
+	f.finishSyncToolsAfterStreamFailure(cause)
 	f.closeStream()
-	if retry, overflowErr := compaction.recoverOverflow(f, eventErr); overflowErr != nil {
+	if retry, overflowErr := f.compaction.recoverOverflow(f, cause); overflowErr != nil {
 		return overflowErr
 	} else if retry {
 		return errEngineTurnRetry
 	}
-	if recoveredToolWork && len(req.Messages) == recoveredAtMessageCount && len(toolCalls) == 0 && !syncToolsExecuted {
-		return eventErr
+	if handedOver, handoverErr := e.tryFailureRefusalHandover(f, cause); handoverErr != nil {
+		return handoverErr
+	} else if handedOver {
+		return errEngineTurnRetry
 	}
-	if fallback, reason := requestNativeFallback(eventErr, scratchpadCommitted || len(toolCalls) > 0 || syncToolsExecuted); fallback {
-		if scratchpadHasDiscardableOutput {
-			if sendErr := send.Send(core.Event{Type: core.EventAttemptDiscard}); sendErr != nil {
+	if *f.recoveredToolWork && len(f.req.Messages) == *f.recoveredAtMessageCount && len(*f.toolCalls) == 0 && !*f.syncToolsExecuted {
+		return cause
+	}
+	return e.recoverOrFinishStreamFailure(f, cause)
+}
+
+func (e *Engine) recoverOrFinishStreamFailure(f *engineStreamFailureContext, cause error) error {
+	committed := *f.scratchpadCommitted || len(*f.toolCalls) > 0 || *f.syncToolsExecuted
+	if fallback, reason := e.requestNativeToolFallback(f.provider, f.req, f.planner, f.runID, cause, committed); fallback {
+		if *f.scratchpadHasDiscardableOutput {
+			if sendErr := f.send.Send(core.Event{Type: core.EventAttemptDiscard}); sendErr != nil {
 				return sendErr
 			}
 		}
-		if sendErr := send.Send(core.Event{Type: core.EventPhase, Text: core.WarningPhasePrefix + reason}); sendErr != nil {
+		if sendErr := f.send.Send(core.Event{Type: core.EventPhase, Text: core.WarningPhasePrefix + reason}); sendErr != nil {
 			return sendErr
 		}
 		return errEngineTurnRetry
 	}
-	if retried, retryErr := retryUncommittedAttempt(eventErr); retryErr != nil {
+	if retried, retryErr := f.retry.retry(cause); retryErr != nil {
 		return retryErr
 	} else if retried {
 		return errEngineTurnRetry
 	}
-	if recovered, recoverErr := recoverCommittedToolWork(eventErr); recoverErr != nil {
+	if recovered, recoverErr := e.recoverCommittedTurn(f.recovery, cause); recoverErr != nil {
 		return recoverErr
 	} else if *f.recoveryCompleted {
 		return nil
 	} else if recovered {
 		return errEngineTurnAdvance
 	}
-	if compaction.softActive {
-		compaction.restoreSoftFailure(originalTools, originalToolChoice, eventErr)
+	if f.compaction.softActive {
+		f.compaction.restoreSoftFailure(*f.originalTools, *f.originalToolChoice, cause)
 	}
-	return eventErr
+	return cause
 }

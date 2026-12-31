@@ -14,6 +14,7 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/tools"
+	"github.com/term-llm/term-llm/internal/tools/agentdto"
 )
 
 const (
@@ -42,6 +43,7 @@ type CompletedRun struct {
 	ChildSessionID string
 	AgentID        string
 	SubagentStatus string // Lifecycle of the agent, distinct from the child session Status.
+	Handover       string
 	AgentName      string
 	Prompt         string
 	Output         string
@@ -81,6 +83,7 @@ func Build(call *core.ToolCall, result *core.ToolResult, parsed tools.SpawnAgent
 		ChildSessionID: strings.TrimSpace(parsed.SessionID),
 		AgentID:        cmp.Or(strings.TrimSpace(parsed.AgentID), strings.TrimSpace(parsed.SessionID)),
 		SubagentStatus: parsed.Status,
+		Handover:       parsed.ModelHandover.Summary(),
 		Partial:        parsed.Error != "" && parsed.Output != "",
 	}
 	if call != nil {
@@ -117,6 +120,9 @@ func Build(call *core.ToolCall, result *core.ToolResult, parsed tools.SpawnAgent
 		run.OutputTokens = child.OutputTokens
 	}
 
+	if parsed.ModelHandover == nil {
+		run.Handover = agentdto.ModelHandoverFromMessages(childMessages, parsed.RunGeneration, -1).Summary()
+	}
 	activityByID := make(map[string]int)
 	for _, message := range childMessages {
 		for _, part := range message.Parts {
@@ -277,6 +283,7 @@ func fingerprint(run CompletedRun) uint64 {
 	write(run.ChildSessionID)
 	write(run.AgentID)
 	write(run.SubagentStatus)
+	write(run.Handover)
 	write(run.AgentName)
 	write(run.Prompt)
 	write(run.Output)

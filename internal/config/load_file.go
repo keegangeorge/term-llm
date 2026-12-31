@@ -275,7 +275,7 @@ func decodeSettings(settings map[string]any, cfg *Config, path string) error {
 	}
 	decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
 		WeaklyTypedInput: true,
-		DecodeHook:       mapstructure.ComposeDecodeHookFunc(liveControlPlaneDecodeHook(), providerModelsDecodeHook(), promptCacheKeepaliveDecodeHook()),
+		DecodeHook:       mapstructure.ComposeDecodeHookFunc(liveControlPlaneDecodeHook(), providerModelsDecodeHook(), promptCacheKeepaliveDecodeHook(), refusalHandoverDecodeHook()),
 		Result:           cfg,
 	})
 	if err != nil {
@@ -335,6 +335,9 @@ func decodeConfig(file *fileSettings, prepareProxy func(*Config, *fileSettings) 
 		return nil, err
 	}
 	if err := cfg.validateStallGuard(); err != nil {
+		return nil, err
+	}
+	if err := cfg.validateOnRefusal(); err != nil {
 		return nil, err
 	}
 	if err := cfg.Guardian.Fallback.Validate(cfg.Guardian.Backend); err != nil {

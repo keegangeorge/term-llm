@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/modelswap"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	transcriptstore "github.com/term-llm/term-llm/internal/session/transcript"
 )
@@ -24,7 +25,7 @@ func (rt *serveRuntime) appendStoredHistory(msg core.Message) bool {
 // forgetChangedHistory drops the loaded history if another process has changed
 // the chat since, such as a terminal or a separate jobs server.
 func (rt *serveRuntime) forgetChangedHistory(ctx context.Context, sessionID string) bool {
-	if !rt.historyPersisted || !transcriptstore.ChangedElsewhere(ctx, rt.store, sessionID) {
+	if !rt.historyPersisted || modelswap.FromContext(ctx, sessionID).ContextPending() || !transcriptstore.ChangedElsewhere(ctx, rt.store, sessionID) {
 		return false
 	}
 	rt.history, rt.historyPersisted = nil, false
@@ -57,6 +58,9 @@ func (p *serveRunPersistence) reconcileFailure(ctx, runCtx context.Context, runE
 	defer cancel()
 	if len(p.produced) > 0 {
 		p.persistFailureOutputLocked(deferCtx)
+		if !p.appendOnlyCaughtUpLocked() {
+			modelswap.FromContext(ctx, p.sessionID).MarkOutputLost()
+		}
 	}
 	p.persistPlatformInjectionLocked()
 	if p.stateful {
@@ -72,7 +76,7 @@ func (p *serveRunPersistence) reconcileFailure(ctx, runCtx context.Context, runE
 // assistant upsert. A failed run never owns a transcript replacement: even a
 // seemingly complete snapshot can be stale after incremental writes or a swap.
 func (p *serveRunPersistence) persistFailureOutputLocked(ctx context.Context) {
-	if !p.initialPersisted && !p.appendInitialLocked(ctx) {
+	if !p.initialPersisted && !p.writeInput(ctx, p.appendInitialLocked) {
 		return
 	}
 	if (p.assistantSnapshotDirty || p.assistantSnapshotNeedsReconcile) && p.pendingAssistantIdx >= 0 && p.pendingAssistantIdx < len(p.produced) {
@@ -108,6 +112,9 @@ func (p *serveRunPersistence) finalizeSuccess(ctx, runCtx context.Context, req c
 		p.rt.history = history
 		p.rt.historyPersisted = false
 		p.rt.refreshSideQuestionSnapshot(p.rt.sideQuestionBoundary(history, 0, false))
+		if result.SwitchedModel != "" {
+			req.Model, req.Responses, req.ReasoningEffort = result.SwitchedModel, nil, result.SwitchedEffort
+		}
 		p.rt.updateSideQuestionConfig(req)
 	}
 	needSnapshot, reset := false, false
@@ -126,7 +133,8 @@ func (p *serveRunPersistence) finalizeSuccess(ctx, runCtx context.Context, req c
 	p.persistPlatformInjectionLocked()
 	p.mu.Unlock()
 	if needSnapshot {
-		p.rt.historyPersisted = p.rt.persistSnapshotWithInitialBoundary(ctx, p.sessionID, history, reset, false)
+		committed, published := p.writeSnapshot(ctx, history, reset, false)
+		p.rt.historyPersisted = committed && published
 	} else if p.persisted {
 		p.rt.historyPersisted = true
 	}

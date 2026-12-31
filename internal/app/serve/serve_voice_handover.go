@@ -87,7 +87,7 @@ func (s *serveServer) dictationInput(ctx context.Context, rt *serveRuntime, prov
 	}
 	store := s.ensureVoiceHandoverStore()
 	msg.VoiceInput = &core.VoiceInput{Source: "dictation"}
-	if !llm.ProviderSupportsNativeAudioInput(ctx, s.cfgRef, provider, model, rt.provider) {
+	if !llm.ProviderSupportsNativeAudioInput(ctx, s.cfgRef, provider, model, rt.selection().Provider) {
 		store.Discard(id)
 		msg.VoiceInput.Reason = "unsupported"
 		return msg
@@ -113,5 +113,5 @@ func activeExecutingModel(rt *serveRuntime) string {
 	if model != "" {
 		return model
 	}
-	return strings.TrimSpace(rt.defaultModel)
+	return strings.TrimSpace(rt.selection().Model)
 }

@@ -132,6 +132,7 @@ type Request struct {
 	EnableToolDiscovery bool
 
 	OnAssistantSnapshot    engine.AssistantSnapshotCallback
+	OnRuntimeSwitch        engine.RuntimeSwitchCallback
 	OnResponseCompleted    engine.ResponseCompletedCallback
 	OnTurnCompleted        engine.TurnCompletedCallback
 	OnCompaction           engine.CompactionCallback

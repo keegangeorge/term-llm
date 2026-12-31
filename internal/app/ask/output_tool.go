@@ -9,6 +9,7 @@ import (
 
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
+	"github.com/term-llm/term-llm/internal/llm/engine/refusalhandover"
 	"github.com/term-llm/term-llm/internal/tools"
 )
 
@@ -45,8 +46,33 @@ func (c *outputToolContext) applyCompaction(result *engine.CompactionResult) {
 	c.req.CacheRoutingID = result.EnsureCacheRoutingID()
 }
 
+func (c *outputToolContext) applyRuntimeSwitch(change engine.RuntimeSwitch) {
+	if change.Refusal == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if change.Model != "" {
+		c.req.Model = change.Model
+		c.req.ReasoningEffort = change.ReasoningEffort
+	}
+	c.req.ServiceTier = ""
+	c.req.ServiceTierSet = false
+	c.req.Responses = nil
+	c.req.Messages = refusalhandover.StripProviderReplay(c.req.Messages)
+}
+
 func (p *PersistenceCallbacks) WrapOutputTool(output *outputToolContext) {
-	response, turn, compact := p.ResponseCompleted, p.TurnCompleted, p.Compaction
+	runtimeSwitch, response, turn, compact := p.RuntimeSwitch, p.ResponseCompleted, p.TurnCompleted, p.Compaction
+	p.RuntimeSwitch = func(ctx context.Context, change engine.RuntimeSwitch) error {
+		if runtimeSwitch != nil {
+			if err := runtimeSwitch(ctx, change); err != nil {
+				return err
+			}
+		}
+		output.applyRuntimeSwitch(change)
+		return nil
+	}
 	p.ResponseCompleted = func(ctx context.Context, turnIndex int, message core.Message, metrics core.TurnMetrics) error {
 		if response != nil {
 			if err := response(ctx, turnIndex, message, metrics); err != nil {

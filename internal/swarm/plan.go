@@ -111,15 +111,20 @@ func expandSwarmMembers(assignments []Assignment, fallback string) ([]Member, er
 	return members, nil
 }
 
+// selectSwarmTools gives every swarm the board plus any custom tools it declares.
+// Only the CLI passes an override, which selects exactly the named tools.
 func selectSwarmTools(declared []Definition, override []string) ([]Definition, error) {
 	if err := validateTools(declared); err != nil {
 		return nil, fmt.Errorf("swarm manifest tools: %w", err)
 	}
 	if override == nil {
-		if declared != nil {
-			return declared, nil
+		selected := []Definition{{Name: "board_read"}, {Name: "board_post"}}
+		for _, def := range declared {
+			if !isSwarmBoardTool(def.Name) {
+				selected = append(selected, def)
+			}
 		}
-		return []Definition{{Name: "board_read"}, {Name: "board_post"}}, nil
+		return selected, nil
 	}
 
 	byName := make(map[string]Definition, len(declared))

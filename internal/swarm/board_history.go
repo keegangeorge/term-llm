@@ -49,14 +49,10 @@ type boardHistoryEntry struct {
 	posts     []SwarmBoardPost
 }
 
-func (p Plan) postingEnabled() bool {
-	return slices.ContainsFunc(p.Tools, func(tool Definition) bool { return tool.Name == "board_post" })
-}
-
-// Start tracks a board with the board_post tool and returns an idempotent finish
+// Start tracks a board and returns an idempotent finish
 // callback. The callback freezes the latest posts and releases the live board.
 func (h *BoardHistory) Start(sessionID, label string, plan Plan, board *Board) func() {
-	if strings.TrimSpace(sessionID) == "" || board == nil || !plan.postingEnabled() {
+	if strings.TrimSpace(sessionID) == "" || board == nil {
 		return func() {}
 	}
 	id := "swarm_" + rand.Text()

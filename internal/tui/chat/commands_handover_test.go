@@ -19,7 +19,7 @@ func TestHandoverModelSwapMarkerEffort(t *testing.T) {
 			m.sess = &session.Session{ReasoningEffort: tt.explicit}
 			target := &session.Session{ProviderKey: "claude-bin", Model: "opus-max", Agent: "reviewer"}
 			marker, ok := core.ParseModelSwapMarker(m.handoverModelSwapMarker(target, "dev"))
-			if !ok || marker.FromProvider != "openai" || marker.FromModel != "gpt-5" || marker.FromEffort != tt.want || marker.ToProvider != "claude-bin" || marker.ToModel != "opus" || marker.ToEffort != "max" || marker.FromAgent != "dev" || marker.ToAgent != "reviewer" {
+			if !ok || marker.FromProvider != "openai" || marker.FromModel != "gpt-5" || marker.FromEffort != tt.want || marker.ToProvider != "claude-bin" || marker.ToModel != "opus" || marker.ToEffort != "max" || marker.FromAgent != "dev" || marker.ToAgent != "reviewer" || marker.Status != core.ModelSwapSucceeded {
 				t.Fatalf("handover marker = %+v, parsed %v", marker, ok)
 			}
 		})

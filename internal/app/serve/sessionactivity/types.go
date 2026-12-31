@@ -1,6 +1,9 @@
 package sessionactivity
 
-import "github.com/term-llm/term-llm/internal/session"
+import (
+	"github.com/term-llm/term-llm/internal/session"
+	"github.com/term-llm/term-llm/internal/tools/agentdto"
+)
 
 // WebSessionMetrics contains durable counters, not request-level pricing data.
 type WebSessionMetrics struct {
@@ -33,12 +36,13 @@ type LiveActiveTime struct {
 type ChildRunProjection struct {
 	Active *ActiveTime `json:"active,omitempty"`
 	WebSessionMetrics
-	Model             string `json:"model,omitempty"`
-	SessionID         string `json:"session_id"`
-	ParentSessionID   string `json:"parent_session_id"`
-	ParentSpawnItemID int64  `json:"parent_spawn_item_id,omitempty"`
-	ParentSpawnCallID string `json:"parent_spawn_call_id,omitempty"`
-	Title             string `json:"title"`
+	Model             string                  `json:"model,omitempty"`
+	ModelHandover     *agentdto.ModelHandover `json:"model_handover,omitempty"`
+	SessionID         string                  `json:"session_id"`
+	ParentSessionID   string                  `json:"parent_session_id"`
+	ParentSpawnItemID int64                   `json:"parent_spawn_item_id,omitempty"`
+	ParentSpawnCallID string                  `json:"parent_spawn_call_id,omitempty"`
+	Title             string                  `json:"title"`
 	// Kind separates a spawned subagent from an isolated skill run. Both are
 	// children of the same parent, and the UI must not call one the other.
 	Kind  string `json:"kind,omitempty"`

@@ -13,7 +13,8 @@ func (s *serveServer) handleSessionPromptCache(w http.ResponseWriter, r *http.Re
 		if err != nil {
 			return promptcache.Status{}, err
 		}
-		supported := rt.provider != nil && rt.provider.Capabilities().ExtendedPromptCache
+		current := rt.selection()
+		supported := current.Provider != nil && current.Provider.Capabilities().ExtendedPromptCache
 		return promptcache.Command(r.Context(), s.store, sessionID, rt.modelPolicyConfig.PromptCacheMode(), supported, value, contextTokens)
 	})
 }

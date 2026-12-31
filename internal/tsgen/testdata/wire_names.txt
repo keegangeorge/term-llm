@@ -76,6 +76,7 @@ CoreGuardianReview
 CoreJobNotificationProvenance
 CoreModelSwapMarker
 CorePathNoteProvenance
+CoreRefusalDetails
 CoreSkillActivationProvenance
 CoreSwarmMessagePost
 CoreSwarmMessageProvenance
@@ -93,4 +94,6 @@ ShareProvider
 ShareProviderID
 ShareVisibility
 ToolsSpawnAgentResult
+AgentdtoModelHandover
+AgentdtoModelHandoverRefusal
 AgentdtoSpawnAgentResult

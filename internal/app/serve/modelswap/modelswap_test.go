@@ -5,10 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
-	"github.com/term-llm/term-llm/internal/session"
 )
 
 func TestRespondedCountsReasoningButVisibleOutputDoesNot(t *testing.T) {
@@ -42,53 +40,27 @@ func TestStoppedIsCancellationOrDeadlineOnly(t *testing.T) {
 	}
 }
 
-func TestInsertMarkerRowKeepsStoredRowFields(t *testing.T) {
-	created := time.Date(2026, 11, 2, 18, 0, 0, 0, time.UTC)
-	rows := []session.Message{
-		{ID: 1, Role: core.RoleUser, TextContent: "kept tail", TurnIndex: 3, CompactionTail: true, CreatedAt: created},
-		{ID: 2, Role: core.RoleUser, TextContent: "trigger", TurnIndex: 4, CreatedAt: created},
-		{ID: 3, Role: core.RoleAssistant, TextContent: "partial", TurnIndex: 4, DurationMs: 900, CreatedAt: created,
-			Parts: []core.Part{{Type: core.PartText, Text: "partial"}, {Type: core.PartPathNote}}},
+func TestDropUnansweredKeepsSwitchHistory(t *testing.T) {
+	user := func(id string) core.Message {
+		msg := core.UserText("question " + id)
+		msg.ClientMessageID = id
+		return msg
 	}
-	marker := session.Message{Role: core.RoleEvent, TextContent: "marker"}
+	marker := core.ModelSwapEventMessage(core.ModelSwapMarker{FromModel: "a", ToModel: "b", Status: core.ModelSwapCancelled})
+	history := []core.Message{user("one"), core.AssistantText("reply"), user("two"), marker}
 
-	updated := InsertMarkerRow(rows, marker)
-
-	if len(updated) != 4 || updated[2].Role != core.RoleEvent || updated[2].TurnIndex != 4 {
-		t.Fatalf("marker must follow the trigger, in its turn: %#v", updated)
+	got, dropped := DropUnanswered(history, []core.Message{user("two")})
+	if !dropped || len(got) != 3 || got[1].Role != core.RoleAssistant || got[2].Role != core.RoleEvent {
+		t.Fatalf("retry kept the unanswered message or lost the switch: %+v", got)
 	}
-	if updated[0].ID != 1 || !updated[0].CompactionTail || updated[0].TurnIndex != 3 {
-		t.Fatalf("compaction tail row changed: %#v", updated[0])
-	}
-	if got := updated[3]; got.ID != 3 || got.TurnIndex != 4 || got.DurationMs != 900 || !got.CreatedAt.Equal(created) || len(got.Parts) != 2 {
-		t.Fatalf("reply row lost stored fields: %#v", got)
+	if got, dropped := DropUnanswered(history, []core.Message{user("three")}); dropped || len(got) != len(history) {
+		t.Fatalf("a new message dropped an earlier one: %+v", got)
 	}
 }
 
-func TestInsertMarkerFallsBackToLatestUser(t *testing.T) {
-	history := []core.Message{
-		core.UserText("original trigger"),
-		core.AssistantText("old reply"),
-		core.UserText("normalized trigger"),
-		core.AssistantText("current reply"),
-	}
-	updated := InsertMarker(history, core.ModelSwapEventMessage(core.ModelSwapMarker{Status: "succeeded"}))
-
-	if len(updated) != 5 || updated[2].Role != core.RoleUser || updated[3].Role != core.RoleEvent || updated[4].Role != core.RoleAssistant {
-		t.Fatalf("marker matched an older repeated prompt instead of the latest user: %#v", updated)
-	}
-}
-
-func TestInsertMarkerImageOnlyTriggerUsesLatestUser(t *testing.T) {
-	imageOnly := core.Message{Role: core.RoleUser, Parts: []core.Part{{Type: core.PartImage, ImagePath: "image.png"}}}
-	history := []core.Message{
-		core.UserText("handover summary"),
-		imageOnly,
-		core.AssistantText("reply"),
-	}
-	updated := InsertMarker(history, core.ModelSwapEventMessage(core.ModelSwapMarker{Status: "succeeded"}))
-
-	if len(updated) != 4 || updated[1].Role != core.RoleUser || updated[2].Role != core.RoleEvent || updated[3].Role != core.RoleAssistant {
-		t.Fatalf("image-only trigger anchored marker to handover context: %#v", updated)
+func TestSwitchIsScopedToItsSession(t *testing.T) {
+	ctx := WithSwitch(context.Background(), NewSwitch("parent", core.ModelSwapMarker{}))
+	if FromContext(ctx, "parent") == nil || FromContext(ctx, "child") != nil {
+		t.Fatal("a child session must not inherit its parent's switch")
 	}
 }

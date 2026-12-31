@@ -26,6 +26,8 @@ type telegramReplyFinalizer struct {
 	resume                         *telegramContinuation
 	events                         *telegramEventAccumulator
 	presentation                   *telegramPresentation
+	handover                       *telegramTurnHandoverState
+	noticePing                     <-chan struct{}
 	producedMu                     *sync.Mutex
 	produced                       *[]core.Message
 	metrics                        *core.TurnMetrics
@@ -43,9 +45,10 @@ func (f *telegramReplyFinalizer) finishSuspension(ctx context.Context, suspended
 	if !f.stopStreamWithCleanupTimeout() || !f.drainCallbackStoreQueue() {
 		return fmt.Errorf("Telegram continuation cleanup did not settle")
 	}
+	f.flushRefusalNotices()
 	history := suspended.Continuation.Request.Messages
 	f.updateActiveHistory("")
-	if f.sess.activeHistory != nil {
+	if f.sess.activeHistory != nil || f.handover.hasSwitched() || telegramHasEventMessages(f.sess.history) {
 		history = append([]core.Message{}, f.sess.history...)
 		if f.resume == nil {
 			history = append(history, normalizeUserMessageForHistory(f.user))
@@ -59,14 +62,14 @@ func (f *telegramReplyFinalizer) finishSuspension(ctx context.Context, suspended
 			return fmt.Errorf("persist Telegram continuation boundary")
 		}
 	}
+	f.handover.applyReplayBoundary(len(f.sess.history), f.resume == nil)
 	f.sess.history = history
 	snapshot := f.events.Snapshot()
-	messageID, messageStart, needNewMessage := f.presentation.checkpoint()
-	saved := &telegramContinuation{Engine: suspended.Continuation, MessageID: messageID, Text: snapshot.Text, MessageStart: messageStart, NeedNewMessage: needNewMessage, Images: snapshot.Images, Media: snapshot.Media, Metrics: *f.metrics, Turns: *f.turnCount}
+	saved := &telegramContinuation{Engine: suspended.Continuation, Text: snapshot.Text, Images: snapshot.Images, Media: snapshot.Media, Metrics: *f.metrics, Turns: *f.turnCount, ModelUsage: f.handover.modelUsageSnapshot(), HandoverSelection: f.sess.reloadHandoverSelection()}
 	if suspended.Continuation.DiscardPartial {
 		saved.Text = suspended.Continuation.CommittedText()
-		saved.MessageStart = min(saved.MessageStart, len(saved.Text))
 	}
+	f.presentation.checkpoint(saved)
 	f.manager.mu.Lock()
 	if f.manager.pendingReload == nil {
 		f.manager.pendingReload = make(map[int64]*telegramContinuation)
@@ -78,6 +81,7 @@ func (f *telegramReplyFinalizer) finishSuspension(ctx context.Context, suspended
 
 func (f *telegramReplyFinalizer) finishInterrupt(streamCtx context.Context) error {
 	drained := f.stopStreamWithCleanupTimeout()
+	f.flushRefusalNotices()
 	partial := f.events.Text()
 	f.presentation.renderInterrupted(partial)
 	if drained {
@@ -93,6 +97,7 @@ func (f *telegramReplyFinalizer) finishInterrupt(streamCtx context.Context) erro
 
 func (f *telegramReplyFinalizer) finishStreamError(streamCtx context.Context, streamErr error) error {
 	drained := f.stopStreamWithCleanupTimeout()
+	f.flushRefusalNotices()
 	if drained {
 		f.salvagePartialHistory(streamCtx, "AddMessage(assistant_error_fallback)")
 	}
@@ -108,6 +113,7 @@ func (f *telegramReplyFinalizer) finishStreamError(streamCtx context.Context, st
 }
 
 func (f *telegramReplyFinalizer) finishSuccess(ctx context.Context) error {
+	f.flushRefusalNotices()
 	snapshot := f.events.Snapshot()
 	full, ran := snapshot.Text, snapshot.ToolsRan
 	mediaToSend := referencedTelegramMedia(full, snapshot.Media)
@@ -119,15 +125,17 @@ func (f *telegramReplyFinalizer) finishSuccess(ctx context.Context) error {
 	}
 	f.presentation.deliverMedia(snapshot.Images, mediaToSend)
 
-	newHistory := make([]core.Message, 0, len(f.sess.history)+2+len(*f.produced))
+	f.producedMu.Lock()
+	producedSnapshot := append([]core.Message(nil), (*f.produced)...)
+	f.producedMu.Unlock()
+	newHistory := make([]core.Message, 0, len(f.sess.history)+2+len(producedSnapshot))
 	newHistory = append(newHistory, f.sess.history...)
 	if f.resume == nil {
 		newHistory = append(newHistory, normalizeUserMessageForHistory(f.user))
 	}
-	f.producedMu.Lock()
-	newHistory = append(newHistory, (*f.produced)...)
-	f.producedMu.Unlock()
-	if len(*f.produced) == 0 && full != "" {
+	newHistory = append(newHistory, producedSnapshot...)
+	hasConversation := telegramHasConversationMessages(producedSnapshot)
+	if !hasConversation && full != "" {
 		if f.manager.store != nil && f.sess.meta != nil {
 			assistant := session.NewMessage(f.sess.meta.ID, core.AssistantText(full), -1)
 			if !f.manager.runStoreOp(ctx, f.sess.meta.ID, "AddMessage(assistant_fallback)", func(storeCtx context.Context) error {
@@ -139,10 +147,11 @@ func (f *telegramReplyFinalizer) finishSuccess(ctx context.Context) error {
 		newHistory = append(newHistory, core.AssistantText(full))
 	}
 	activeFallback := ""
-	if len(*f.produced) == 0 {
+	if !hasConversation {
 		activeFallback = full
 	}
 	f.updateActiveHistory(activeFallback)
+	f.handover.applyReplayBoundary(len(f.sess.history), f.resume == nil)
 	f.sess.history = newHistory
 	f.sess.activityMu.Lock()
 	f.sess.lastActivity = time.Now()
@@ -172,7 +181,7 @@ func (f *telegramReplyFinalizer) persistMetrics(ctx context.Context) {
 				}
 				// Attribute only after the aggregate bucket accepted the same
 				// tokens, so the per-model rows can never exceed it.
-				return f.manager.store.RecordModelUsage(storeCtx, f.sess.meta.ID, session.NewModelUsage(f.sess.meta.Model, session.ModelUsageMain, metrics.Usage(), turns, metrics.ToolCalls))
+				return f.recordModelUsage(storeCtx, metrics, turns)
 			})
 		}
 		if total, count, window := f.sess.runtime.Engine.ContextEstimateSnapshot(); total > 0 {

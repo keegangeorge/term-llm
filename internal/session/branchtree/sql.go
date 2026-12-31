@@ -107,7 +107,8 @@ SELECT ?, id, path, access, provenance, rationale, created_at, updated_at
 FROM session_workspace_grants
 WHERE session_id = ? AND LOWER(TRIM(provenance)) <> 'yolo'`
 
-// CopyMessagesSQL copies through the fork point, excluding response and client IDs.
+// CopyMessagesSQL copies through the fork point and carries trailing switch
+// markers at the conversational tip, excluding response and client IDs.
 func CopyMessagesSQL(preserveCompactionTail bool, trimmedTextSQL, compactionSummaryPrefix string) string {
 	compactionTailExpr, prefixFilter := "FALSE", ""
 	if preserveCompactionTail {
@@ -128,7 +129,18 @@ INSERT INTO messages (
 SELECT ?, role, parts, text_content, duration_ms, turn_index,
        created_at, sequence, ` + compactionTailExpr + `, author_id, '', '', -1, 0, 0
 FROM messages
-WHERE session_id = ? AND sequence <= ?` + prefixFilter + `
+WHERE session_id = ? AND (sequence <= ?3 OR (
+	role = 'event' AND COALESCE(compaction_tail, FALSE) = FALSE
+	AND NOT EXISTS (
+		SELECT 1 FROM messages later
+		WHERE later.session_id = messages.session_id AND later.sequence > ?3
+		AND later.role IN ('user', 'assistant', 'tool') AND COALESCE(later.compaction_tail, FALSE) = FALSE
+	)
+	AND EXISTS (
+		SELECT 1 FROM json_each(messages.parts) p WHERE p.value ->> 'Type' = 'text'
+		AND json_extract(CASE WHEN json_valid(p.value ->> 'Text') THEN p.value ->> 'Text' END, '$.type') = 'model_swap'
+	)
+))` + prefixFilter + `
 ORDER BY sequence, id`
 }
 

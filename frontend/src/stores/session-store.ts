@@ -483,9 +483,15 @@ export class SessionStore {
             activeModel: existing.activeModel || incoming.activeModel,
             activeEffort: existing.activeEffort ?? incoming.activeEffort,
           }
-        : runtimeModelChanged && incoming.confirmedEffort === undefined && !incoming.activeEffort
-          ? { activeEffort: '', confirmedEffort: undefined }
-          : {}),
+        : {
+            activeProvider: incoming.activeProvider || existing.activeProvider,
+            activeModel: incoming.activeModel || existing.activeModel,
+            ...(runtimeModelChanged &&
+            incoming.confirmedEffort === undefined &&
+            !incoming.activeEffort
+              ? { activeEffort: '', confirmedEffort: undefined }
+              : {}),
+          }),
       ...(preserveHistory ? { olderTranscriptAnchors: existing.olderTranscriptAnchors } : {}),
       ...(hasAttention
         ? {

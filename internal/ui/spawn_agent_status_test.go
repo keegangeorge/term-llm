@@ -178,3 +178,48 @@ func TestNestedSpawnAgentTypedReceipt(t *testing.T) {
 		t.Fatalf("nested spawn status = %q/%q", row.SubagentID, row.SubagentStatus)
 	}
 }
+
+func TestSpawnAgentRefusalHandoverRow(t *testing.T) {
+	const receipt = `{"agent_id":"child","status":"completed","output":"private","model_handover":{"to_provider":"target","to_model":"answer","refusal":{"type":"cyber","message":"private detail"}}}`
+	for _, detached := range []bool{true, false} {
+		tr := spawnRowTracker("Review")
+		if detached {
+			tr.HandleToolEndWithResult("spawn", true, "", `{"agent_id":"child","status":"running"}`, nil)
+			tr.HandleToolStart("wait", "wait_agent", "", nil)
+			tr.HandleToolEndWithResult("wait", true, "", compactAgentToolOutput("wait_agent", "["+receipt+"]"), nil)
+		} else {
+			out := agentRowOutput(core.Event{ToolName: "spawn_agent", ToolOutput: receipt, SpawnAgentReceipt: &core.SpawnAgentReceipt{ID: "child", Status: "completed"}})
+			if strings.Contains(out, "private") {
+				t.Fatalf("receipt leaked child details: %s", out)
+			}
+			tr.HandleToolEndWithResult("spawn", true, "", out, nil)
+		}
+		if got := StripANSI(RenderToolSegment(&tr.Segments[0], -1, 120, false)); !strings.Contains(got, "refused (cyber) → target:answer") {
+			t.Fatalf("detached=%v: %s", detached, got)
+		}
+	}
+}
+
+func TestTerminalSpawnAcceptsOnlyMatchingMissingHandover(t *testing.T) {
+	tr := spawnRowTracker("Review")
+	out := agentRowOutput(core.Event{ToolName: "spawn_agent", SpawnAgentReceipt: &core.SpawnAgentReceipt{ID: "child", Status: "running"}, ToolOutput: `{"agent_id":"child","status":"running","run_generation":2}`})
+	tr.HandleToolEndWithResult("spawn", true, "", out, nil)
+	if !tr.ResolveSpawnAgent("child", "completed") {
+		t.Fatal("status did not close spawn")
+	}
+	wait := func(id, status string, generation int) {
+		out := fmt.Sprintf(`[{"agent_id":"child","status":%q,"run_generation":%d,"model_handover":{"to_model":%q}}]`, status, generation, id)
+		tr.HandleToolStart(id, "wait_agent", "", nil)
+		tr.HandleToolEndWithResult(id, true, "", compactAgentToolOutput("wait_agent", out), nil)
+	}
+	wait("future", "completed", 3)
+	wait("stale", "running", 2)
+	if row := tr.Segments[0]; row.SubagentStatus != "completed" || row.SubagentHandover != "" {
+		t.Fatalf("late snapshot changed terminal row: %s %q", row.SubagentStatus, row.SubagentHandover)
+	}
+	wait("answer", "completed", 2)
+	wait("conflict", "completed", 2)
+	if row := tr.Segments[0]; row.SubagentStatus != "completed" || row.SubagentHandover != "refused → answer" {
+		t.Fatalf("terminal row: %s %q", row.SubagentStatus, row.SubagentHandover)
+	}
+}

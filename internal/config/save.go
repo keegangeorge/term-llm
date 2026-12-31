@@ -5,26 +5,63 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 
 	"gopkg.in/yaml.v3"
 )
 
 // configBeforeSave reads the settings on disk that a fresh Config, as setup
 // builds one, must not erase.
-func configBeforeSave() (*Config, error) {
+func configBeforeSave() (*Config, map[string]any, error) {
 	path, err := FindConfigFile()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	file, err := readFileSettings(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var existing Config
 	if err := decodeSettings(file.mergedSettings(), &existing, path); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &existing, nil
+	applyProviderModelConfigs(&existing, providerModelConfigsFromFile(file))
+	providers, _ := file.values["providers"].(map[string]any)
+	return &existing, providers, nil
+}
+
+func modelsForSave(p, existing ProviderConfig, rawProvider any) any {
+	// Models includes generated effort variants. Keep the source list intact
+	// for setup and unchanged configs, including mixed entries and their order.
+	unset := p.Models == nil && p.ModelConfigs == nil
+	unchanged := slices.Equal(p.Models, existing.Models) && reflect.DeepEqual(p.ModelConfigs, existing.ModelConfigs)
+	if unset || unchanged {
+		raw, _ := rawProvider.(map[string]any)
+		return raw["models"]
+	}
+	if len(p.ModelConfigs) == 0 {
+		if len(p.Models) == 0 {
+			return nil
+		}
+		return p.Models
+	}
+	var models []any
+	derived := make(map[string]bool)
+	for _, entry := range p.ModelConfigs {
+		models = append(models, entry)
+		name := entry.DisplayName()
+		derived[name] = true
+		for _, effort := range entry.ReasoningEfforts {
+			derived[name+"-"+effort] = true
+		}
+	}
+	for _, name := range p.Models {
+		if !derived[name] {
+			models = append(models, name)
+		}
+	}
+	return models
 }
 
 // Save writes the config to disk
@@ -54,6 +91,7 @@ func Save(cfg *Config) error {
 		Proxy                     *ProviderProxyConfig `yaml:"proxy,omitempty"`
 		Type                      ProviderType         `yaml:"type,omitempty"`
 		Model                     string               `yaml:"model,omitempty"`
+		Models                    any                  `yaml:"models,omitempty"`
 		AllowedModels             []string             `yaml:"allowed_models,omitempty"`
 		FastModel                 string               `yaml:"fast_model,omitempty"`
 		FastProvider              string               `yaml:"fast_provider,omitempty"`
@@ -67,7 +105,8 @@ func Save(cfg *Config) error {
 		AppURL                    string               `yaml:"app_url,omitempty"`
 		AppTitle                  string               `yaml:"app_title,omitempty"`
 
-		PromptCacheKeepalive *PromptCacheKeepalive `yaml:"prompt_cache_keepalive,omitempty"`
+		PromptCacheKeepalive *PromptCacheKeepalive  `yaml:"prompt_cache_keepalive,omitempty"`
+		OnRefusal            *RefusalHandoverConfig `yaml:"on_refusal,omitempty"`
 	}
 	type saveExec struct {
 		Suggestions int `yaml:"suggestions"`
@@ -113,7 +152,7 @@ func Save(cfg *Config) error {
 			return fmt.Errorf("preserve credentials_dir: %w", err)
 		}
 	}
-	existing, err := configBeforeSave()
+	existing, rawProviders, err := configBeforeSave()
 	if err != nil {
 		return fmt.Errorf("preserve existing settings: %w", err)
 	}
@@ -138,6 +177,7 @@ func Save(cfg *Config) error {
 			Proxy:                     p.Proxy,
 			Type:                      p.Type,
 			Model:                     p.Model,
+			Models:                    modelsForSave(p, existing.Providers[name], rawProviders[name]),
 			AllowedModels:             p.AllowedModels,
 			FastModel:                 p.FastModel,
 			FastProvider:              p.FastProvider,
@@ -151,6 +191,7 @@ func Save(cfg *Config) error {
 			AppURL:                    p.AppURL,
 			AppTitle:                  p.AppTitle,
 			PromptCacheKeepalive:      cmp.Or(p.PromptCacheKeepalive, existing.Providers[name].PromptCacheKeepalive),
+			OnRefusal:                 cmp.Or(p.OnRefusal, existing.Providers[name].OnRefusal),
 		}
 	}
 

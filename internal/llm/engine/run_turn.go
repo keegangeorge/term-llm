@@ -13,6 +13,7 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/cachewarm"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
+	"github.com/term-llm/term-llm/internal/llm/engine/refusalhandover"
 	"github.com/term-llm/term-llm/internal/llm/engine/swarmcommand"
 	"github.com/term-llm/term-llm/internal/restart"
 )
@@ -268,13 +269,13 @@ type engineRunTurnContext struct {
 	planner                        core.ToolSurfacePlanner
 	runID                          string
 	modelSwitchOrdinal             *int
-	originalToolChoice             core.ToolChoice
+	originalToolChoice             *core.ToolChoice
 	originalTools                  *[]core.ToolSpec
 	forcedChoice                   *forcedChoiceState
 	turnCallback                   TurnCompletedCallback
 	responseCallback               ResponseCompletedCallback
 	snapshotCallback               AssistantSnapshotCallback
-	usageCheckpoint                UsageCheckpointCallback
+	handover                       *refusalhandover.State
 	compaction                     *runCompactionController
 	recoveredToolWork              *bool
 	recoveredToolCalls             *map[string]core.RecoveredToolCallIdentity
@@ -305,20 +306,22 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 		providerInFlight: *state.providerInFlight, modelSwitchOrdinal: *state.modelSwitchOrdinal,
 	}
 	originalTools := *state.originalTools
+	originalToolChoice := *state.originalToolChoice
 	syncBridgeCtx, task := state.syncBridgeCtx, state.task
 	checkpointErr, baseMessageCount, maxTurns := *state.checkpointErr, state.baseMessageCount, state.maxTurns
 	planner, runID := state.planner, state.runID
-	originalToolChoice := state.originalToolChoice
 	turnCallback, responseCallback, snapshotCallback := state.turnCallback, state.responseCallback, state.snapshotCallback
 	compaction := state.compaction
 	compaction.req = &run.req
+	provider := e.currentProvider()
 	requestNativeFallback := func(cause error, committed bool) (bool, string) {
-		return e.requestNativeToolFallback(&run.req, planner, runID, cause, committed)
+		return e.requestNativeToolFallback(provider, &run.req, planner, runID, cause, committed)
 	}
 	sendDone := state.sendDone
 	defer func() {
 		*state.req = run.req
 		*state.originalTools = originalTools
+		*state.originalToolChoice = originalToolChoice
 		*state.forcedChoice = run.forcedChoice
 		*state.recoveredToolWork = run.recoveredToolWork
 		*state.recoveredToolCalls = run.recoveredToolCalls
@@ -340,14 +343,14 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 	}
 	var warm *cachewarm.Turn
 	if policy := e.CacheKeepalive(); policy != nil {
-		warm = cachewarm.NewTurn(policy(configuredProviderKey(e.provider)), &run.req, cachewarm.Host{
-			Provider: e.provider.Name(), Records: e.sentTurnContext.Records.Store, Debug: e.debugLogger, Tracker: &e.keepalives,
+		warm = cachewarm.NewTurn(policy(configuredProviderKey(provider)), &run.req, cachewarm.Host{
+			Provider: provider.Name(), Records: e.sentTurnContext.Records.Store, Debug: e.debugLogger, Tracker: &e.keepalives,
 			Report: func(model string, usage core.Usage) {
 				_ = send.Send(core.Event{Type: core.EventCacheKeepalive, Model: model, Use: &usage})
 			},
 		})
 	}
-	stream, err := e.openProviderTurnStream(warm.Capture(ctx), &run.req, send, task, checkpointErr, baseMessageCount, maxTurns, planner, runID, &run.modelSwitchOrdinal, originalToolChoice, &run.forcedChoice, &originalTools, compaction, requestNativeFallback, attempt, &run.providerInFlight, state.swarm)
+	stream, err := e.openProviderTurnStream(warm.Capture(ctx), provider, &run.req, send, task, checkpointErr, baseMessageCount, maxTurns, planner, runID, &run.modelSwitchOrdinal, &originalToolChoice, &run.forcedChoice, &originalTools, compaction, requestNativeFallback, attempt, &run.providerInFlight, state.swarm, state.handover, &run.uncommittedStreamRetries, &run.uncommittedPriorErr)
 	if err != nil {
 		return err
 	}
@@ -357,7 +360,7 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 	// Collect tool calls and model output for this provider attempt.
 	turn := &providerTurnFrame{}
 	syncTools := &providerTurnSyncTools{stallGuard: state.stallGuard, ctx: ctx, bridgeCtx: syncBridgeCtx, run: run, turn: turn}
-	capabilities := e.provider.Capabilities()
+	capabilities := provider.Capabilities()
 	inlineToolLoop := capabilities.InlineToolLoop
 	preserveInlineToolOrder := inlineToolLoop && capabilities.OrderedInlineToolEvents
 	buildOrderedInlineAssistant := func(parts []core.Part) core.Message {
@@ -446,19 +449,20 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 	}
 
 	failures := &engineStreamFailureContext{
-		ctx: ctx, req: &run.req, send: send, closeStream: closeStream, compaction: compaction,
-		originalTools: originalTools, originalToolChoice: originalToolChoice,
+		ctx: ctx, provider: provider, req: &run.req, send: send, closeStream: closeStream, compaction: compaction,
+		originalTools: &originalTools, originalToolChoice: &originalToolChoice,
 		recoveredToolWork: &run.recoveredToolWork, recoveredAtMessageCount: &run.recoveredAtMessageCount,
 		toolCalls: &turn.toolCalls, syncToolCalls: &turn.syncToolCalls, textBuilder: &turn.textBuilder, reasoningBuilder: &turn.reasoningBuilder, syncToolsExecuted: &turn.syncToolsExecuted,
 		scratchpadCommitted: &turn.scratchpadCommitted, scratchpadHasDiscardableOutput: &turn.scratchpadHasDiscardableOutput,
 		finishSyncToolsAfterStreamFailure: syncTools.finishAfterStreamFailure, planner: planner, runID: runID,
+		modelSwitchOrdinal: &run.modelSwitchOrdinal, handover: state.handover, attempt: attempt,
 		retry: retryState, recovery: &recovery, recoveryCompleted: &turn.recoveryCompleted,
 	}
 	toolEvents := &providerTurnToolEvents{
 		engine: e, ctx: ctx, send: send, run: run, turn: turn, syncTools: syncTools,
 		planner: planner, runID: runID, attempt: attempt, preserveInlineToolOrder: preserveInlineToolOrder,
 		flushScratchpad: flushScratchpad, fireSnapshot: fireSnapshot, buildPartialAssistant: buildPartialAssistant,
-		usageCheckpoint: state.usageCheckpoint,
+		usageCheckpoint: e.usageCheckpointCallbackFor(provider),
 	}
 	for {
 		if chaosErr := e.consumeChaosFailure(); chaosErr != nil {
@@ -516,6 +520,7 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 	observeMainModelSelection(ctx, &run.req, stream, compaction)
 	// Search is only performed once (either pre-emptively or in first turn)
 	run.req.Search = false
+	state.handover.MarkSearchSpent()
 
 	completion := &engineTurnCompletion{
 		ctx: ctx, send: send, req: &run.req, attempt: attempt, maxTurns: maxTurns, runID: runID,
@@ -561,6 +566,10 @@ func (e *Engine) dispatchProviderTurnEvent(event *core.Event, tools *providerTur
 		}
 	case event.Type == core.EventToolActivity:
 		if event.ToolActivity != nil {
+			// A provider-managed invocation cannot be undone by discarding text.
+			if err := tools.flushScratchpad(); err != nil {
+				return err
+			}
 			turn.providerReplayParts = upsertToolActivityPart(turn.providerReplayParts, event.ToolActivity)
 			tools.fireSnapshot(turn.toolCalls)
 		}

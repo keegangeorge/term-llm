@@ -57,8 +57,15 @@ import {
   subagentTitles,
   type SubagentTarget,
 } from '../domain/subagent-targets';
+import {
+  formatSubagentModelHandover,
+  subagentModelHandoverTitle,
+  toolModelHandovers,
+} from '../domain/subagent-handover';
 import { SubagentLink } from './SubagentLinks';
 import type { AppStore } from '../stores/app-store';
+import { modelSwitchResponseId } from '../domain/response';
+import type { ModelSwapProps } from './ModelSwapBoundary';
 import {
   TRANSCRIPT_SCROLL_TO_DURABLE_EVENT,
   TRANSCRIPT_SCROLL_TO_TAIL_EVENT,
@@ -77,6 +84,15 @@ export const NewChatControls = lazyComponent(() =>
         </button>
       </div>
     )),
+);
+
+// Load the switch notice and its styles only for transcripts with a model change.
+export const LazyModelSwapBoundary = lazyComponent<ModelSwapProps>(() =>
+  import('./ModelSwapBoundary').then(
+    (module) => module.ModelSwapBoundary,
+    () =>
+      ({ swap }) => <span>{swap.content || 'Model changed. Reload for details.'}</span>,
+  ),
 );
 
 // Keep inspection-only UI off the eager transcript path.
@@ -512,6 +528,18 @@ const Tool = memo(function Tool({
     : (spawnTitle ?? (agentTool ? agentToolSummary(tool, targets) : toolSummary(tool))).split(
         '\n',
       )[0];
+  const handovers =
+    name === 'spawn_agent' || name === 'wait_agent' ? toolModelHandovers(tool, targets) : [];
+  const handoverLabel = [
+    ...new Set(handovers.map((handover) => formatSubagentModelHandover(handover)).filter(Boolean)),
+  ].join(' · ');
+  const handoverTitle = [
+    ...new Set(handovers.map((handover) => subagentModelHandoverTitle(handover)).filter(Boolean)),
+  ].join(' · ');
+  const summaryTitle =
+    script || agentTool
+      ? [summary, handoverTitle || handoverLabel].filter(Boolean).join(' · ') || undefined
+      : undefined;
   const agentDetailsResult =
     agentTool && Boolean(displayTool.contentParts?.length || displayTool.images?.length);
   const failureReason = failed
@@ -561,9 +589,11 @@ const Tool = memo(function Tool({
       onClick={onToggle || (() => setLocalExpanded((value) => !value))}
     >
       <span class="tool-name">{tool.name}</span>
-      {summary && (
-        <span class="tool-summary" title={script || agentTool ? summary : undefined}>
+      {(summary || handoverLabel) && (
+        <span class="tool-summary" title={summaryTitle}>
           {script ? <bdi>{summary}</bdi> : summary}
+          {summary && handoverLabel && ' · '}
+          {handoverLabel && <span class="tool-handover">{handoverLabel}</span>}
         </span>
       )}
       <span
@@ -1009,102 +1039,6 @@ function TurnCopyButton({
   );
 }
 
-function modelIdentity(provider: unknown, model: unknown, effort: unknown, showEffort: boolean) {
-  const providerText = String(provider || '').trim();
-  const modelText = String(model || '').trim();
-  const base = providerText && modelText ? `${providerText}:${modelText}` : modelText;
-  if (!showEffort) return base;
-  return `${base} · ${String(effort || '').trim() || 'auto'}`;
-}
-
-function legacyModelSwapText(content: string) {
-  return content
-    .trim()
-    .replace(/^↔\s*/, '')
-    .replace(/^Model switch:\s*/i, '');
-}
-
-interface ModelSwapPresentation {
-  id?: string;
-  durableRowId?: number;
-  content: string;
-  fromProvider?: string;
-  fromModel?: string;
-  fromEffort?: string;
-  toProvider?: string;
-  toModel?: string;
-  toEffort?: string;
-  swapStatus?: string;
-  swapStrategy?: string;
-}
-
-function ModelSwapBoundary({
-  swap,
-  transient = false,
-}: {
-  swap: ModelSwapPresentation;
-  transient?: boolean;
-}) {
-  const fromModel = String(swap.fromModel || '').trim();
-  const toModel = String(swap.toModel || '').trim();
-  const effortChanged = String(swap.fromEffort || '').trim() !== String(swap.toEffort || '').trim();
-  const structured = Boolean(fromModel && toModel);
-  const from = structured
-    ? modelIdentity(swap.fromProvider, fromModel, swap.fromEffort, effortChanged)
-    : '';
-  const to = structured
-    ? modelIdentity(swap.toProvider, toModel, swap.toEffort, effortChanged)
-    : '';
-  const failed = swap.swapStatus === 'failed';
-  const started = swap.swapStatus === 'started';
-  const handover = swap.swapStrategy === 'handover';
-  const handoverDetail = handover ? ' using handover' : '';
-  const accessibleLabel = structured
-    ? failed
-      ? `Switch from ${from} to ${to} failed; continuing on ${from}`
-      : started
-        ? `Switching from ${from} to ${to}${handoverDetail}`
-        : `Model changed from ${from} to ${to}${handoverDetail}`
-    : legacyModelSwapText(swap.content);
-  const classes = ['message', 'model-swap-divider', failed && 'failed', transient && 'transient']
-    .filter(Boolean)
-    .join(' ');
-  const content = (
-    <>
-      <span class="visually-hidden">{accessibleLabel}</span>
-      <span class="model-swap-line" aria-hidden="true" />
-      <span class="model-swap-label" aria-hidden="true">
-        {structured ? (
-          <>
-            <span class="model-swap-from">{from}</span>
-            <span class="model-swap-arrow" aria-hidden="true">
-              <Icon class="glyph-icon" name="arrow-right" />
-            </span>
-            <span class="model-swap-to">{to}</span>
-            {(failed || handover || started) && (
-              <span class="model-swap-detail">
-                {failed ? 'failed' : handover ? 'handover' : 'switching'}
-              </span>
-            )}
-          </>
-        ) : (
-          legacyModelSwapText(swap.content)
-        )}
-      </span>
-      <span class="model-swap-line" aria-hidden="true" />
-    </>
-  );
-  return transient ? (
-    <div class={classes} role="status">
-      {content}
-    </div>
-  ) : (
-    <article class={classes} data-message-id={swap.id} data-durable-id={swap.durableRowId}>
-      {content}
-    </article>
-  );
-}
-
 const MessageRow = memo(function MessageRow({
   message,
   streaming,
@@ -1186,7 +1120,7 @@ const MessageRow = memo(function MessageRow({
     );
   }
   if (message.role === 'swarm-message') return <SwarmMessageCard message={message} />;
-  if (message.role === 'model-swap') return <ModelSwapBoundary swap={message} />;
+  if (message.role === 'model-swap') return <LazyModelSwapBoundary swap={message} />;
   if (message.role === 'phase')
     return (
       <article class="message phase" data-message-id={message.id}>
@@ -1373,7 +1307,8 @@ export function Transcript() {
   const anchorAdjustedScrollTop = useRef<number | null>(null);
   const suppressAutoEarlier = useRef(false);
   const lastCanonicalScrollTop = useRef<number | null>(null);
-  const sessionId = store.activeSession.value?.id;
+  const session = store.activeSession.value;
+  const sessionId = session?.id;
   const activeJump = store.selectionStore.transcriptJump.value;
   const jumpWindow = activeJump && activeJump.sessionId === sessionId ? activeJump : null;
   const prevJumpWindow = useRef(jumpWindow);
@@ -1385,9 +1320,8 @@ export function Transcript() {
   }
   prevJumpWindow.current = jumpWindow;
   const atLatest = !jumpWindow && nearTail;
-  const sourceMessages = jumpWindow
-    ? (jumpWindow.messages as Message[])
-    : store.visibleMessages.value;
+  const canonicalMessages = store.visibleMessages.value;
+  const sourceMessages = jumpWindow ? (jumpWindow.messages as Message[]) : canonicalMessages;
   const thinkingPolicy = store.thinking.policy.value;
   const messages = useMemo(
     () => thinkingTranscript(sourceMessages, thinkingPolicy),
@@ -1484,6 +1418,42 @@ export function Transcript() {
         }
       : null;
   }, []);
+  const previousSession = useRef(session);
+  const previousRows =
+    previousSession.current?.id === sessionId ? previousSession.current?.messages : undefined;
+  previousSession.current = session;
+  if (
+    session &&
+    !jumpWindow &&
+    !stickToTail.current &&
+    !prependAnchor.current &&
+    previousRows &&
+    previousRows !== session.messages &&
+    session.messages.some(
+      (row) =>
+        row.swapStatus === 'succeeded' &&
+        row.swapStrategy === 'handover' &&
+        !previousRows.some(
+          (old) => old.boundaryId === row.boundaryId && old.swapStatus === 'succeeded',
+        ),
+    )
+  ) {
+    // Capture from the old DOM before the committed briefing is inserted.
+    const viewport = scroll.current;
+    if (viewport) {
+      // A live answer gets new row IDs when it is stored, so without a stored row
+      // in view hold on to the closest one above.
+      const { top, bottom } = viewport.getBoundingClientRect();
+      let row: HTMLElement | undefined;
+      for (const candidate of viewport.querySelectorAll<HTMLElement>('[data-durable-id]')) {
+        const rect = candidate.getBoundingClientRect();
+        if (rect.top >= bottom) break;
+        row = candidate;
+        if (rect.bottom > top) break;
+      }
+      if (row) capturePrependAnchor(row);
+    }
+  }
   const loadEarlier = useCallback(() => {
     if (historyLoading || localExpanding.current) return;
     if (localGap) {
@@ -1685,6 +1655,20 @@ export function Transcript() {
     activeOutput.content &&
     store.thinking.visible(activeOutput),
   );
+  let transientSwitch = activeRun?.modelSwap;
+  let recordedSwitch: Message | undefined;
+  if (activeRun) {
+    const responseId = activeRun.run.responseId;
+    for (let index = canonicalMessages.length - 1; index >= 0; index--) {
+      const message = canonicalMessages[index];
+      if (message.role !== 'model-swap') continue;
+      if (modelSwitchResponseId(message) !== responseId) continue;
+      recordedSwitch ||= message;
+      if (message.boundaryId === `${responseId}:model-swap`) transientSwitch = undefined;
+      if (!transientSwitch) break;
+    }
+  }
+  const announcedSwitch = transientSwitch || recordedSwitch;
   const livenessUnknown = store.runLivenessUnknown.value;
   const compacting = store.runEngine.compacting.value;
   const compaction = store.sessionStore.activity.snapshots.value[sessionId || ''];
@@ -1785,6 +1769,15 @@ export function Transcript() {
         maybeLoadEarlier();
       }}
     >
+      <div class="visually-hidden model-swap-status" role="status">
+        {announcedSwitch && (
+          <LazyModelSwapBoundary
+            swap={announcedSwitch}
+            transient={Boolean(transientSwitch)}
+            announce
+          />
+        )}
+      </div>
       <div
         class="messages"
         id="messages"
@@ -1900,8 +1893,8 @@ export function Transcript() {
             {activeRun.phase}
           </div>
         )}
-        {!jumpWindow && activeRun?.modelSwap && (
-          <ModelSwapBoundary swap={activeRun.modelSwap} transient />
+        {!jumpWindow && transientSwitch && (
+          <LazyModelSwapBoundary swap={transientSwitch} transient />
         )}
         {!jumpWindow && livenessUnknown && (
           <div

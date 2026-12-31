@@ -677,7 +677,7 @@ func (m *Model) handoverModelSwapMarker(target *session.Session, sourceAgent str
 	return core.ModelSwapEventMessage(core.ModelSwapMarker{
 		FromProvider: provider, FromModel: base, FromEffort: effort, FromAgent: sourceAgent,
 		ToProvider: target.ProviderKey, ToModel: targetBase, ToEffort: targetEffort, ToAgent: target.Agent,
-		Strategy: "handover", Status: "succeeded",
+		Strategy: "handover", Status: core.ModelSwapSucceeded,
 	})
 }
 

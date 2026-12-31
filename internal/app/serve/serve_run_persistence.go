@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/app/serve/compactions"
+	"github.com/term-llm/term-llm/internal/app/serve/modelswap"
 	"github.com/term-llm/term-llm/internal/app/serve/wire"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
@@ -30,6 +31,9 @@ type serveRunSpec struct {
 // not own the runtime lock, checkout lease, activity reservation, engine stream,
 // cancellation, or callback installation/removal.
 type serveRunPersistence struct {
+	// switchCommit goes with the first write of input that is not stored yet.
+	switchCommit *session.SwitchCommit
+
 	rt                                  *serveRuntime
 	sessionID                           string
 	turnIndex                           int
@@ -167,8 +171,9 @@ func (p *serveRunPersistence) persistInitial(ctx context.Context, replacingExist
 // run. It reports whether they are durable, even if the boundary is unpublished.
 func (p *serveRunPersistence) writeInitialSnapshotLocked(ctx context.Context) bool {
 	initial := p.buildInitialSnapshotLocked(0)
-	committed, published := p.rt.persistSnapshotWithInitialBoundaryResult(ctx, p.sessionID, initial, p.resetTranscript, true)
+	committed, published := p.writeSnapshot(ctx, initial, p.resetTranscript, true)
 	if committed {
+		p.resetTranscript = false // later writes replace what this run stored
 		p.initialAppendedIdx = len(p.initialMessages)
 	}
 	p.initialPersisted = committed && published
@@ -320,6 +325,11 @@ func (p *serveRunPersistence) applyCompaction(cbCtx context.Context, result *eng
 		p.rt.refreshPlatformCompactionMeta(cbCtx, result.EnsureCacheRoutingID())
 		// Platform callbacks persist the replacement history as it is.
 		compacted = append(compacted, result.NewMessages...)
+	} else if sw := modelswap.FromContext(cbCtx, p.sessionID); p.persisted && sw.Recorded() && !sw.Committed() {
+		var err error
+		if compacted, carry, err = p.stageCompactionLocked(cbCtx, sw, result); err != nil {
+			return err
+		}
 	} else {
 		if p.pendingAssistantIdx >= 0 {
 			cbCtx, carry = session.WithPendingAssistant(cbCtx, p.rt.store, p.sessionID, p.pendingAssistantMsgID)
@@ -385,33 +395,6 @@ func (p *serveRunPersistence) applyCompaction(cbCtx context.Context, result *eng
 	return nil
 }
 
-func (p *serveRunPersistence) persistRuntimeSwitch(cbCtx context.Context, change engine.RuntimeSwitch) error {
-	marker := core.ModelSwapMarker{
-		FromProvider: runtimeProviderKey(p.rt),
-		FromModel:    change.PreviousModel,
-		FromEffort:   change.PreviousReasoningEffort,
-		ToProvider:   runtimeProviderKey(p.rt),
-		ToModel:      change.Model,
-		ToEffort:     change.ReasoningEffort,
-		BoundaryID:   change.BoundaryID,
-		Status:       "succeeded",
-	}
-	msg := tagResponseRunMessage(cbCtx, core.ModelSwapEventMessage(marker), -1)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	markerIndex := len(p.produced)
-	p.produced = append(p.produced, msg)
-	p.updateStateAndAppendLocked(cbCtx)
-	if p.persisted && markerIndex >= p.lastAppendedIdx {
-		p.produced = p.produced[:markerIndex]
-		if p.stateful {
-			p.rt.history = p.buildSnapshotLocked()
-		}
-		return errors.New("model switch boundary was not durably persisted")
-	}
-	return nil
-}
-
 // discardPartial drops only an uncommitted partial assistant row, repairs or
 // flushes unsaved completed-turn output, and preserves durable metadata.
 func (p *serveRunPersistence) discardPartial(ctx context.Context) error {
@@ -432,7 +415,7 @@ func (p *serveRunPersistence) discardPartial(ctx context.Context) error {
 	if p.persisted {
 		reconcile = p.committedAssistantNeedsReconcile
 		needFlush = !reconcile && len(p.produced) > 0 && (!p.initialPersisted || p.lastAppendedIdx < len(p.produced))
-		reload = p.initialPersisted || needFlush || reconcile
+		reload = (p.initialPersisted || needFlush || reconcile) && !modelswap.FromContext(ctx, p.sessionID).ContextPending()
 	}
 	var snapshot []core.Message
 	if reconcile || (p.stateful && !reload) {
@@ -448,7 +431,7 @@ func (p *serveRunPersistence) discardPartial(ctx context.Context) error {
 	dbCtx, cancel := inlinePersistContext(ctx, 10*time.Second)
 	defer cancel()
 	if reconcile {
-		if !p.rt.persistSnapshotWithInitialBoundary(ctx, p.sessionID, snapshot, p.resetTranscript, false) {
+		if _, published := p.writeSnapshot(ctx, snapshot, p.resetTranscript, false); !published {
 			return errors.New("repair committed assistant snapshot before partial discard")
 		}
 		p.committedAssistantNeedsReconcile = false

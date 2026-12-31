@@ -13,6 +13,7 @@ import { batch, computed, effect, signal, untracked, type ReadonlySignal } from 
 import { APIError, definitiveRejection, decodeSSE, responseError } from '../api/client';
 import {
   initialProjection,
+  modelSwitchWasAbandoned,
   reduceResponse,
   ResponseProtocolError,
   type ResponseEvent,
@@ -1625,10 +1626,14 @@ export class RunEngine {
     // The stop action owns the visible state immediately. Frames already queued
     // when the stream was aborted must not restart the spinner or running tools.
     const stopped = this.locallyStoppedResponses.has(current.run.responseId);
-    if (
-      stopped &&
-      !['response.completed', 'response.cancelled', 'response.failed'].includes(event.type)
-    )
+    const terminalResponse = [
+      'response.completed',
+      'response.cancelled',
+      'response.failed',
+    ].includes(event.type);
+    const modelSwitch = event.type === 'response.model_switch';
+    const swapStatus = String(event.swap_status || '');
+    if (stopped && !terminalResponse && !(modelSwitch && modelSwitchWasAbandoned(swapStatus)))
       return;
     if (event.type === 'response.stream_error') {
       const error = recordValue(event.error);
@@ -1664,19 +1669,77 @@ export class RunEngine {
     }
     const response = recordValue(event.response) || {};
     const runtimePatch: Partial<Session> = {};
-    if (event.type === 'response.created' || event.type === 'response.completed') {
-      runtimePatch.activeModel = String(response.model || '') || undefined;
-      runtimePatch.activeProvider = String(response.provider || '') || undefined;
-      if (Object.hasOwn(response, 'reasoning_effort'))
+    const openingBoundary = `${current.run.responseId}:model-swap`;
+    const openingSucceeded =
+      (modelSwitch && event.boundary_id === openingBoundary && swapStatus === 'succeeded') ||
+      (event.type === 'response.model_swap.progress' && event.stage === 'complete');
+    const nestedRuntimeSupersedesOpening =
+      openingSucceeded &&
+      current.messages.some(
+        (row) =>
+          row.role === 'model-swap' &&
+          row.responseId === current.run.responseId &&
+          row.boundaryId !== openingBoundary &&
+          (row.boundaryId?.includes(':model-switch:') || row.swapStrategy === 'refusal') &&
+          (!row.swapStatus || row.swapStatus === 'succeeded'),
+      );
+    const latestSucceededSwitch = [...next.messages]
+      .reverse()
+      .find(
+        (row) =>
+          row.role === 'model-swap' &&
+          row.responseId === current.run.responseId &&
+          (!row.swapStatus || row.swapStatus === 'succeeded'),
+      );
+    let switchFrom: { provider?: string; model?: string; effort?: string } | undefined;
+    if (event.type === 'response.created' || terminalResponse) {
+      const responseModel = String(response.model || '').trim();
+      const responseProvider = String(response.provider || '').trim();
+      const refusalSwitch =
+        terminalResponse && latestSucceededSwitch?.swapStrategy === 'refusal'
+          ? latestSucceededSwitch
+          : undefined;
+      const regressedModel =
+        Boolean(refusalSwitch?.toModel) &&
+        Boolean(responseModel) &&
+        responseModel === refusalSwitch?.fromModel &&
+        refusalSwitch.fromModel !== refusalSwitch.toModel;
+      const regressedProvider =
+        Boolean(refusalSwitch?.toProvider) &&
+        Boolean(responseProvider) &&
+        responseProvider === refusalSwitch?.fromProvider &&
+        refusalSwitch.fromProvider !== refusalSwitch.toProvider;
+      if (!regressedModel) runtimePatch.activeModel = responseModel || undefined;
+      if (!regressedProvider) runtimePatch.activeProvider = responseProvider || undefined;
+      if (!regressedModel && !regressedProvider && Object.hasOwn(response, 'reasoning_effort'))
         runtimePatch.activeEffort = String(response.reasoning_effort || '');
-    } else if (event.type === 'response.model_switch') {
-      runtimePatch.activeModel = String(event.to_model || event.model || '') || undefined;
-      runtimePatch.activeProvider = String(event.to_provider || event.provider || '') || undefined;
+    } else if (
+      modelSwitch &&
+      next.messages !== current.messages &&
+      !nestedRuntimeSupersedesOpening &&
+      ['', 'succeeded'].includes(swapStatus)
+    ) {
+      const targetModel = String(event.to_model || event.model || '').trim();
+      const targetProvider = String(event.to_provider || event.provider || '').trim();
+      const priorSession = this.sessionStore.sessions
+        .peek()
+        .find((entry) => entry.id === sessionId);
+      const changedModel =
+        (Boolean(targetProvider) && targetProvider !== (priorSession?.activeProvider || '')) ||
+        (Boolean(targetModel) && targetModel !== (priorSession?.activeModel || ''));
+      runtimePatch.activeModel = targetModel || undefined;
+      runtimePatch.activeProvider = targetProvider || undefined;
       if (Object.hasOwn(event, 'to_reasoning_effort') || Object.hasOwn(event, 'reasoning_effort'))
         runtimePatch.activeEffort = String(
           event.to_reasoning_effort ?? event.reasoning_effort ?? '',
         );
-    } else if (event.type === 'response.model_swap.progress') {
+      else if (changedModel) runtimePatch.activeEffort = '';
+      switchFrom = {
+        provider: String(event.from_provider || '').trim(),
+        model: String(event.from_model || '').trim(),
+        effort: String(event.from_reasoning_effort || '').trim(),
+      };
+    } else if (event.type === 'response.model_swap.progress' && !nestedRuntimeSupersedesOpening) {
       const prefix =
         event.stage === 'failed' ? 'previous_' : event.stage === 'complete' ? 'target_' : '';
       if (prefix) {
@@ -1733,7 +1796,6 @@ export class RunEngine {
     }
     if (runtimePatch.activeEffort !== undefined)
       runtimePatch.confirmedEffort = runtimePatch.activeEffort;
-    this.runs.value = { ...this.runs.value, [sessionId]: next };
     if (Object.keys(runtimePatch).length) {
       this.sessionStore.patch(
         sessionId,
@@ -1742,7 +1804,7 @@ export class RunEngine {
       if (sessionId === this.sessionStore.activeSessionId.peek()) {
         const committed =
           event.type === 'response.model_switch' ||
-          event.type === 'response.completed' ||
+          terminalResponse ||
           (event.type === 'response.model_swap.progress' &&
             (event.stage === 'complete' || event.stage === 'failed'));
         if (
@@ -1754,9 +1816,11 @@ export class RunEngine {
         }
         this.composer.followCommittedRuntime(this.sessionStore.activeSession.peek() || undefined, {
           committed,
+          ...(switchFrom ? { from: switchFrom } : {}),
         });
       }
     }
+    this.runs.value = { ...this.runs.value, [sessionId]: next };
     if (next.plan !== current.plan && sessionId === this.sessionStore.activeSessionId.peek()) {
       this.plans.update(next.plan);
     }

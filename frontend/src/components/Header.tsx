@@ -2,6 +2,9 @@ import { useRef } from 'preact/hooks';
 import { useStore } from '../app/context';
 import { useBlurAfterPointer } from '../hooks/use-blur-after-pointer';
 import { planSummary } from '../domain/plan';
+import { compactModelLabel } from '../domain/runtime';
+import { composerOpen } from './composer-open';
+import { ContextMeter } from './ContextMeter';
 import { Icon } from './Icon';
 import { lazyComponent } from './lazyComponent';
 import { HeaderExtensions } from './HeaderExtensions';
@@ -131,6 +134,16 @@ export function Header() {
           />
         ) : (
           <div class="header-controls-row">
+            {!composerOpen(store) && (
+              <>
+                {session?.activeModel && (
+                  <span class="header-model" title={session.activeModel}>
+                    {compactModelLabel(session.activeModel)}
+                  </span>
+                )}
+                <ContextMeter />
+              </>
+            )}
             <ActivityMeter />
             <div class="header-context-actions">
               {resumableShell && session && (

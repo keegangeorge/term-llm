@@ -46,10 +46,12 @@ func (s *Segment) blocksLiveFlush() bool {
 // Decode only these fields so large child output is neither decoded into a
 // string field nor retained by the queued UI event.
 type agentRowReceipt struct {
-	ID     string `json:"agent_id"`
-	Status string `json:"status"`
-	Handle string `json:"handle,omitempty"`
-	Label  string `json:"label,omitempty"` // effective assignment after the call
+	ID            string               `json:"agent_id"`
+	RunGeneration int64                `json:"run_generation,omitempty"`
+	Status        string               `json:"status"`
+	Handle        string               `json:"handle,omitempty"`
+	Label         string               `json:"label,omitempty"` // effective assignment after the call
+	Handover      *tools.ModelHandover `json:"model_handover,omitempty"`
 }
 
 func parseAgentReceipt(output string) (agentRowReceipt, bool) {
@@ -98,7 +100,7 @@ func compactAgentToolOutput(name, output string) string {
 	default:
 		return ""
 	}
-	data, _ := json.Marshal(receipt) // only strings and slices of strings
+	data, _ := json.Marshal(receipt)
 	return string(data)
 }
 
@@ -114,8 +116,10 @@ func ApplySpawnAgentReceipt(seg *Segment, output string) {
 		return
 	}
 	seg.SubagentID = r.ID
+	seg.SubagentGeneration = r.RunGeneration
 	seg.SubagentStatus = r.Status
 	seg.SubagentHandle = r.Handle
+	seg.SubagentHandover = r.Handover.Summary()
 }
 
 // ActiveSpawnAgentIDs returns the IDs of returned, still-active spawn rows in
@@ -134,16 +138,38 @@ func (t *ToolTracker) ActiveSpawnAgentIDs() []string {
 // ResolveSpawnAgent updates a returned, active spawn row and invalidates its
 // rendering. Once terminal, late snapshots cannot reopen the original spawn.
 func (t *ToolTracker) ResolveSpawnAgent(childID, status string) bool {
-	if childID == "" || !knownSubagentStatus(status) {
+	return t.resolveSpawnReceipt(agentRowReceipt{ID: childID, Status: status})
+}
+
+func (t *ToolTracker) resolveSpawnReceipt(r agentRowReceipt) bool {
+	if r.ID == "" || !knownSubagentStatus(r.Status) {
 		return false
 	}
+	handover := r.Handover.Summary()
 	for i := range t.Segments {
 		s := &t.Segments[i]
-		if s.SubagentID == childID && s.activeReturnedSpawn() && s.SubagentStatus != status {
-			s.SubagentStatus = status
-			t.Version++
-			return true
+		if s.SubagentID != r.ID || s.ToolName != tools.SpawnAgentToolName || s.ToolStatus != ToolSuccess {
+			continue
 		}
+		// Legacy spawn receipts predate generation numbers and identify the initial run.
+		if (r.RunGeneration != 0 || handover != "") && max(1, r.RunGeneration) != max(1, s.SubagentGeneration) {
+			continue
+		}
+		// A watcher can close the row before wait_agent supplies the receipt.
+		// Only fill missing metadata; never revise a terminal outcome.
+		if s.SubagentStatus == r.Status {
+			if handover == "" || s.SubagentHandover != "" {
+				continue
+			}
+		} else if !agentrun.Active(s.SubagentStatus) {
+			continue
+		}
+		if s.SubagentHandover == "" {
+			s.SubagentHandover = handover
+		}
+		s.SubagentStatus = r.Status
+		t.Version++
+		return true
 	}
 	return false
 }
@@ -155,7 +181,7 @@ func (t *ToolTracker) applyAgentToolResult(seg *Segment, output string) {
 	case tools.CancelAgentToolName, tools.ContinueAgentToolName:
 		r, ok := parseAgentReceipt(output)
 		if ok {
-			t.ResolveSpawnAgent(r.ID, r.Status)
+			t.resolveSpawnReceipt(r)
 		}
 		if ok && seg.ToolName == tools.ContinueAgentToolName {
 			if t.agentLabels == nil {
@@ -165,7 +191,7 @@ func (t *ToolTracker) applyAgentToolResult(seg *Segment, output string) {
 		}
 	case tools.ListAgentsToolName, tools.WaitAgentToolName:
 		for _, r := range parseAgentRoster(output) {
-			t.ResolveSpawnAgent(r.ID, r.Status)
+			t.resolveSpawnReceipt(r)
 		}
 	}
 }

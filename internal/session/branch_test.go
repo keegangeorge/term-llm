@@ -405,3 +405,48 @@ func TestCreateBranchToolAnchorReturnsPriorVisibleAnchorWithoutOrphaning(t *test
 		t.Fatalf("tool-anchor branch = result:%#v messages:%#v", result, messages)
 	}
 }
+
+func TestCreateBranchCopiesTrailingModelSwitchesOnlyAtTip(t *testing.T) {
+	store, source := newBranchTestStore(t)
+	ctx := t.Context()
+	earlier := addBranchTestMessage(t, store, source.ID, core.UserText("question"))
+	anchor := addBranchTestMessage(t, store, source.ID, core.AssistantText("answer"))
+	wantSwitches := []core.ModelSwapMarker{
+		{FromModel: source.Model, ToModel: "model-b", BoundaryID: "idle_first", Status: core.ModelSwapSucceeded},
+		{FromModel: "model-b", ToModel: "model-c", BoundaryID: "idle_second", Status: core.ModelSwapSucceeded},
+	}
+	for _, sw := range wantSwitches {
+		source.Model = sw.ToModel
+		row := NewMessage(source.ID, core.ModelSwapEventMessage(sw), -1)
+		must.NoErr(t, store.AddMessage(WithSwitchCommit(ctx, &SwitchCommit{Session: source}), source.ID, row))
+	}
+	addBranchTestMessage(t, store, source.ID, core.Message{Role: core.RoleEvent, Parts: []core.Part{{Type: core.PartText, Text: "not a switch"}}})
+
+	opts := CreateBranchOptions{AnchorMessageID: anchor.ID, IdempotencyKey: "tip"}
+	tip, err := store.CreateBranch(ctx, source.ID, opts)
+	must.NoErr(t, err)
+	rows, err := store.GetMessages(ctx, tip.Session.ID, 0, 0)
+	must.NoErr(t, err)
+	if len(rows) != 4 || tip.Session.Model != source.Model || tip.ForkAfterMessageID != anchor.ID || tip.AnchorMessageID != rows[1].ID || rows[1].TextContent != "answer" {
+		t.Fatalf("tip fork = %+v, rows = %+v", tip, rows)
+	}
+	for i, want := range wantSwitches {
+		got, ok := core.ParseModelSwapMarker(rows[i+2].ToLLMMessage())
+		if !ok || got.BoundaryID != want.BoundaryID || got.Status != want.Status {
+			t.Fatalf("switch %d = %+v, parsed %v", i, got, ok)
+		}
+	}
+	replay, err := store.CreateBranch(ctx, source.ID, opts)
+	must.NoErr(t, err)
+	if !replay.Reused || replay.AnchorMessageID != tip.AnchorMessageID || replay.ForkAfterMessageID != anchor.ID {
+		t.Fatalf("idempotent replay changed branch anchor: %+v", replay)
+	}
+
+	prefix, err := store.CreateBranch(ctx, source.ID, CreateBranchOptions{AnchorMessageID: earlier.ID})
+	must.NoErr(t, err)
+	rows, err = store.GetMessages(ctx, prefix.Session.ID, 0, 0)
+	must.NoErr(t, err)
+	if len(rows) != 1 || rows[0].TextContent != "question" {
+		t.Fatalf("non-tip fork copied trailing rows: %+v", rows)
+	}
+}

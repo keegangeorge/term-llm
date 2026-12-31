@@ -180,10 +180,10 @@ func (s *SQLiteStore) GetByPrefix(ctx context.Context, prefix string) (*Session,
 // PinnedSessionStore, so a long-running runtime's stale snapshot cannot unpin
 // or reorder a conversation.
 func (s *SQLiteStore) Update(ctx context.Context, sess *Session) error {
-	return s.update(ctx, sess, false)
+	return s.update(ctx, s.db, sess, false)
 }
 
-func (s *SQLiteStore) update(ctx context.Context, sess *Session, withEstimate bool) error {
+func (s *SQLiteStore) update(ctx context.Context, exec sqliteExecer, sess *Session, withEstimate bool) error {
 	sess.UpdatedAt = time.Now()
 	if sess.Origin == "" {
 		sess.Origin = OriginTUI
@@ -284,7 +284,7 @@ func (s *SQLiteStore) update(ctx context.Context, sess *Session, withEstimate bo
 	}
 	args = append(args, sess.ID)
 
-	result, err := s.db.ExecContext(ctx, query, args...)
+	result, err := exec.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("update session: %w", err)
 	}

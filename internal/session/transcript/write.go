@@ -41,7 +41,10 @@ func ResponseRunOwnedOutputKeys(runID string, messages []core.Message) []string 
 				keys = append(keys, "")
 			}
 		case core.RoleEvent:
-			if msg.SegmentStartSequence > 0 || msg.SegmentEndSequence > 0 {
+			// A switch is stored when it starts and updated with its outcome.
+			if marker, ok := core.ParseModelSwapMarker(msg); ok && marker.BoundaryID != "" {
+				keys = append(keys, "switch:"+marker.BoundaryID)
+			} else if msg.SegmentStartSequence > 0 || msg.SegmentEndSequence > 0 {
 				keys = append(keys, fmt.Sprintf("event:%d:%d", msg.SegmentStartSequence, msg.SegmentEndSequence))
 			} else {
 				keys = append(keys, "")

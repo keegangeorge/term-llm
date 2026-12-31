@@ -21,7 +21,7 @@ type codeReceipt struct {
 	ID         string         `json:"id"`
 	Status     string         `json:"status"`
 	Counts     map[string]int `json:"counts"`
-	BoardPosts *int           `json:"board_posts,omitempty"`
+	BoardPosts int            `json:"board_posts"`
 	Members    []Result       `json:"members"`
 }
 
@@ -40,17 +40,12 @@ func ExecuteCodeMode(ctx context.Context, plan Plan, concurrency int, board *Boa
 	if err != nil && len(results) != len(plan.Members) {
 		return nil, err
 	}
-	var posts *int
-	if plan.postingEnabled() {
-		count := board.memberPostCount()
-		posts = &count
-	}
-	return encodeCodeReceipt(core.NewSyntheticToolCallID(), plan, results, posts)
+	return encodeCodeReceipt(core.NewSyntheticToolCallID(), plan, results, board.memberPostCount())
 }
 
 // encodeCodeReceipt encodes the Code Mode result in roster order. It never changes
 // the delivered payload or drops members to fit the receipt size limit.
-func encodeCodeReceipt(id string, plan Plan, results []Result, posts *int) (json.RawMessage, error) {
+func encodeCodeReceipt(id string, plan Plan, results []Result, posts int) (json.RawMessage, error) {
 	members, counts, err := orderCodeResults(plan, results)
 	if err != nil {
 		return nil, err

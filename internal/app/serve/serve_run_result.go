@@ -11,11 +11,16 @@ import (
 // strings.Builder, whose hidden self-pointer would dangle after a value copy.
 // Consumers treat published text buffers as read-only.
 type serveRunResult struct {
-	Text         bytes.Buffer
-	ToolCalls    []core.ToolCall
-	Usage        core.Usage
-	SessionUsage core.Usage
-	ContextUsage *serveContextUsage
+	SwitchedModel  string
+	SwitchedEffort string
+	// The start of the provisional provider attempt, after prior tool turns.
+	turn, textStart int
+	usageStart      core.Usage
+	Text            bytes.Buffer
+	ToolCalls       []core.ToolCall
+	Usage           core.Usage
+	SessionUsage    core.Usage
+	ContextUsage    *serveContextUsage
 	// clientCalls tracks passthrough calls the final provider turn left for
 	// the caller to answer; see PendingClientCalls.
 	clientCalls wire.PendingClientCallTracker

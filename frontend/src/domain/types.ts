@@ -3,6 +3,7 @@ import type { ImageMarkup } from './image-markup';
 import type {
   CoreCompactionInfo,
   CorePathNoteProvenance,
+  CoreRefusalDetails,
   CoreSwarmMessageProvenance,
   CoreVoiceInput,
 } from '../api/generated/types';
@@ -120,6 +121,15 @@ export interface ContentPart {
   height?: number;
 }
 
+/** Model handover reported when a subagent switched models after a refusal. */
+export interface SubagentModelHandover {
+  fromProvider?: string;
+  fromModel?: string;
+  toProvider?: string;
+  toModel?: string;
+  refusal?: CoreRefusalDetails;
+}
+
 /** Point-in-time presentation projected by the server from a persisted receipt. */
 export interface AgentTargetSnapshot {
   agentId: string;
@@ -128,6 +138,7 @@ export interface AgentTargetSnapshot {
   agentName?: string;
   runGeneration?: number;
   interventionDisposition?: string;
+  modelHandover?: SubagentModelHandover;
 }
 
 export interface ToolCall {
@@ -240,6 +251,7 @@ export interface Message {
   toEffort?: string;
   swapStatus?: string;
   swapStrategy?: string;
+  refusal?: CoreRefusalDetails;
   diffComments?: DiffComment[];
   voiceInput?: CoreVoiceInput;
   swarmInstructions?: boolean;

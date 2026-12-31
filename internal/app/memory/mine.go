@@ -891,7 +891,7 @@ func buildInsightTranscript(messages []session.Message) []transcriptMessage {
 	pending := make([]pendingMessage, 0, len(messages))
 	userTokenBudget := 0
 	for _, msg := range messages {
-		if excludedMemoryEvidenceRole(msg.Role) {
+		if excludedMemoryEvidence(msg) {
 			continue
 		}
 		if msg.Role == core.RoleTool {

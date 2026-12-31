@@ -72,7 +72,7 @@ func persistedSubagentMatchesSource(run subagentview.CompletedRun, result tools.
 	if agentID != run.AgentID || result.Status != run.SubagentStatus || childID != run.ChildSessionID || result.Output != run.Output || result.Error != run.Error || result.Type != run.ErrorType || result.Duration != run.DurationMs {
 		return false
 	}
-	return childID == "" || run.ChildAvailable
+	return (childID == "" || run.ChildAvailable) && (result.ModelHandover == nil || run.Handover == result.ModelHandover.Summary())
 }
 
 func (m *Model) loadPersistedSubagentsCmd() tea.Cmd {

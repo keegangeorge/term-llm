@@ -31,3 +31,38 @@ func TestInspectorModelSpeedTiers(t *testing.T) {
 		}
 	}
 }
+
+func TestInspectorAbandonedModelSwitch(t *testing.T) {
+	for _, test := range []struct{ status, want string }{
+		{"cancelled", "cancelled; restored opus"},
+		{"interrupted", "interrupted; continuing on opus"},
+	} {
+		t.Run(test.status, func(t *testing.T) {
+			msg := session.NewMessage("test", core.ModelSwapEventMessage(core.ModelSwapMarker{
+				FromModel: "opus", ToModel: "sol", Status: test.status, Strategy: "handover",
+			}), 0)
+			view := NewWithConfig([]session.Message{*msg}, 135, 20, ui.DefaultStyles(), nil, &Config{}).View().Content
+			if !strings.Contains(view, test.want) {
+				t.Fatalf("missing %q in %q", test.want, view)
+			}
+		})
+	}
+}
+
+func TestInspectorRefusalModelSwitch(t *testing.T) {
+	msg := session.NewMessage("test", core.ModelSwapEventMessage(core.ModelSwapMarker{
+		FromProvider: "chatgpt", FromModel: "gpt-6.2-sol-medium",
+		ToProvider: "claude-bin", ToModel: "opus-max",
+		Strategy: "refusal", Status: core.ModelSwapSucceeded,
+		Refusal: &core.RefusalDetails{Type: core.RefusalTypeCyber, Code: "cyber_policy", Message: "flagged for cyber risk"},
+	}), 0)
+	view := ui.StripANSI(NewWithConfig([]session.Message{*msg}, 140, 20, ui.DefaultStyles(), nil, &Config{}).View().Content)
+	for _, want := range []string{
+		"⚠ chatgpt:gpt-6.2-sol-medium refused this request (cyber): flagged for cyber risk",
+		"Model switch: chatgpt:gpt-6.2-sol-medium → claude-bin:opus / max (after refusal)",
+	} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("missing %q in %q", want, view)
+		}
+	}
+}

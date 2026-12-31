@@ -501,7 +501,8 @@ func (s *serveServer) serveSkillChildRunner(ctx context.Context, sessionID strin
 	runner.SetRuntimeInputs(s.sessionStore, s.memoryPaths)
 	state := ParentModelState{}
 	if runtime != nil {
-		state = ParentModelState{Policy: runtime.modelPolicy, Provider: runtime.providerKey, Model: runtime.defaultModel}
+		current := runtime.selection()
+		state = ParentModelState{Policy: runtime.modelPolicy, Provider: current.Key, Model: current.Model}
 	} else {
 		if s.store == nil {
 			return nil, fmt.Errorf("parent session store is unavailable")
@@ -525,7 +526,8 @@ func (s *serveServer) serveSkillChildRunner(ctx context.Context, sessionID strin
 	parent := state
 	runner.SetModelPolicySource(func() ParentModelState {
 		if runtime != nil {
-			return ParentModelState{Policy: runtime.modelPolicy, Provider: runtime.providerKey, Model: runtime.defaultModel}
+			current := runtime.selection()
+			return ParentModelState{Policy: runtime.modelPolicy, Provider: current.Key, Model: current.Model}
 		}
 		return parent
 	})

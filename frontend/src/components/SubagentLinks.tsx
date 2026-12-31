@@ -1,5 +1,9 @@
 import { useStore } from '../app/context';
 import { Icon } from './Icon';
+import {
+  formatSubagentModelHandover,
+  subagentModelHandoverTitle,
+} from '../domain/subagent-handover';
 import { subagentTitles, type SubagentTarget } from '../domain/subagent-targets';
 
 /** Opens one child by canonical session ID; the visible text is never identity. */
@@ -40,23 +44,38 @@ export function SubagentTargetDetails({
 }) {
   if (!targets.some((target) => target.sessionId)) return null;
   const titles = subagentTitles(targets);
+  const showPerTargetHandover = targets.length > 1;
   return (
     <div class="subagent-identity">
-      {targets.map(
-        ({ sessionId, handle }, index) =>
-          sessionId && (
-            <div key={sessionId}>
-              {sessionId !== rowSessionId && (
-                <>
-                  <SubagentLink title={titles[index]} sessionId={sessionId} />{' '}
-                </>
-              )}
-              {handle && <code>{handle}</code>}
-              {handle && ' · '}
-              <code>{sessionId}</code>
-            </div>
-          ),
-      )}
+      {targets.map(({ sessionId, handle, modelHandover }, index) => {
+        if (!sessionId) return null;
+        const handoverLabel = showPerTargetHandover
+          ? formatSubagentModelHandover(modelHandover)
+          : '';
+        return (
+          <div key={sessionId}>
+            {sessionId !== rowSessionId && (
+              <>
+                <SubagentLink title={titles[index]} sessionId={sessionId} />{' '}
+              </>
+            )}
+            {handle && <code>{handle}</code>}
+            {handle && ' · '}
+            <code>{sessionId}</code>
+            {handoverLabel && (
+              <>
+                {' · '}
+                <span
+                  class="subagent-handover"
+                  title={subagentModelHandoverTitle(modelHandover) || handoverLabel}
+                >
+                  {handoverLabel}
+                </span>
+              </>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

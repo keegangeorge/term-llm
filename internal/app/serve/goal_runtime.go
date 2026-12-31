@@ -142,12 +142,12 @@ func (rt *serveRuntime) runWithGoal(ctx context.Context, stateful bool, replaceH
 func (rt *serveRuntime) runWithGoalPasses(ctx context.Context, stateful bool, replaceHistory bool, inputMessages []core.Message, req core.Request, onStart func(), onEvent func(core.Event) error) (serveRunResult, error) {
 	goalStore := rt.goalStateStore()
 	if goalStore == nil || strings.TrimSpace(req.SessionID) == "" {
-		return rt.runOnce(ctx, stateful, replaceHistory, inputMessages, req, onStart, onEvent)
+		return rt.runOnce(ctx, stateful, replaceHistory, inputMessages, req, onStart, onEvent, nil)
 	}
 
 	goal := rt.loadGoal(ctx, req.SessionID)
 	if goal == nil || !goal.IsActive() {
-		return rt.runOnce(ctx, stateful, replaceHistory, inputMessages, req, onStart, onEvent)
+		return rt.runOnce(ctx, stateful, replaceHistory, inputMessages, req, onStart, onEvent, nil)
 	}
 	if req.Persistent != nil {
 		return serveRunResult{}, fmt.Errorf("pause the active /goal before starting a single Persistent turn")
@@ -188,7 +188,7 @@ func (rt *serveRuntime) runActiveGoalLoop(ctx context.Context, stateful bool, re
 		goal = refreshed
 	}
 	if !goal.IsActive() {
-		return rt.runOnce(ctx, stateful, replaceHistory, inputMessages, req, onStart, onEvent)
+		return rt.runOnce(ctx, stateful, replaceHistory, inputMessages, req, onStart, onEvent, nil)
 	}
 	goal.Normalize(time.Now())
 	goalState := newGoalRuntimeState(goal)
@@ -212,7 +212,8 @@ func (rt *serveRuntime) runActiveGoalLoop(ctx context.Context, stateful bool, re
 	var aggregate serveRunResult
 	budgetWrapupPending := false
 	planCallable := false
-	if rt.provider != nil && rt.provider.Capabilities().ToolCalls {
+	current := rt.selection()
+	if current.Provider != nil && current.Provider.Capabilities().ToolCalls {
 		planCallable = slices.ContainsFunc(rt.engine.FilterAllowedToolSpecs(req.Tools), func(spec core.ToolSpec) bool {
 			return spec.Name == toolpkg.UpdatePlanToolName
 		})
@@ -270,10 +271,13 @@ func (rt *serveRuntime) runActiveGoalLoop(ctx context.Context, stateful bool, re
 		passReq.Tools = appendGoalToolSpecs(req.Tools, goalSpecs)
 		pass := activeGoalPass{
 			rt: rt, state: goalState, tracker: tracker, sessionID: req.SessionID,
-			onEvent: onEvent, maxTurnsWarning: engine.MaxTurnsExceededWarning(passReq.MaxTurns),
+			onEvent: onEvent, next: &req, maxTurnsWarning: engine.MaxTurnsExceededWarning(passReq.MaxTurns),
 		}
 		passStart := time.Now()
-		result, produced, err := rt.runGoalPass(ctx, stateful, replaceHistory, currentInput, passReq, onStart, pass.handleEvent)
+		result, err := rt.runOnce(ctx, stateful, replaceHistory, currentInput, passReq, onStart, pass.handleEvent, &pass.produced)
+		if pass.switched {
+			aggregate.SwitchedModel, aggregate.SwitchedEffort = req.Model, req.ReasoningEffort
+		}
 		onStart = nil
 		replaceHistory = false
 		aggregate.Text.WriteString(result.Text.String())
@@ -293,7 +297,7 @@ func (rt *serveRuntime) runActiveGoalLoop(ctx context.Context, stateful bool, re
 			if stateful {
 				currentInput = nil
 			} else {
-				currentInput = append(currentInput, produced...)
+				currentInput = append(currentInput, pass.produced...)
 			}
 		}
 		nextGoal, kind := rt.nextGoalPrompt(req.SessionID, goal, budgetExhausted)
@@ -368,12 +372,24 @@ type activeGoalPass struct {
 	sessionID       string
 	onEvent         func(core.Event) error
 	maxTurnsWarning string
+	next            *core.Request
+	switched        bool
+	produced        []core.Message
 	usage           core.Usage
 	completed       bool
 }
 
 func (p *activeGoalPass) handleEvent(ev core.Event) error {
 	switch ev.Type {
+	case core.EventModelSwitch:
+		// Even a pass that yields at the turn limit may have committed a
+		// handover. Its result can be empty, but the switch event is ordered.
+		p.switched = true
+		p.next.Model, p.next.ReasoningEffort = ev.Model, ev.ReasoningEffort
+		if ev.Refusal != nil {
+			p.next.RefusalHandoverUsed = true
+			p.next.ServiceTier, p.next.ServiceTierSet, p.next.Responses, p.next.Resume = "", false, nil, nil
+		}
 	case core.EventToolCall:
 		if ev.Tool != nil {
 			callID := strings.TrimSpace(ev.Tool.ID)
@@ -434,48 +450,12 @@ func (p *activeGoalPass) finish(ctx context.Context, fallbackUsage core.Usage, s
 	return goal, nil
 }
 
-func (rt *serveRuntime) runGoalPass(ctx context.Context, stateful bool, replaceHistory bool, inputMessages []core.Message, req core.Request, onStart func(), onEvent func(core.Event) error) (serveRunResult, []core.Message, error) {
-	origResponseCompleted := rt.responseCompletedCB
-	origTurnCompleted := rt.turnCompletedCB
-	var produced []core.Message
-	var producedMu sync.Mutex
-	assistantCaptured := false
-	rt.responseCompletedCB = func(cbCtx context.Context, turnIndex int, assistantMsg core.Message, metrics core.TurnMetrics) error {
-		var err error
-		if origResponseCompleted != nil {
-			err = origResponseCompleted(cbCtx, turnIndex, assistantMsg, metrics)
-		}
-		if err == nil {
-			producedMu.Lock()
-			produced = append(produced, assistantMsg)
-			assistantCaptured = true
-			producedMu.Unlock()
-		}
-		return err
-	}
-	rt.turnCompletedCB = func(cbCtx context.Context, turnIndex int, messages []core.Message, metrics core.TurnMetrics) error {
-		producedMu.Lock()
-		appendStart := 0
-		if assistantCaptured && len(messages) > 0 && messages[0].Role == core.RoleAssistant {
-			appendStart = 1
-			assistantCaptured = false
-		}
-		produced = append(produced, messages[appendStart:]...)
-		producedMu.Unlock()
-		if origTurnCompleted != nil {
-			return origTurnCompleted(cbCtx, turnIndex, messages, metrics)
-		}
-		return nil
-	}
-	defer func() {
-		rt.responseCompletedCB = origResponseCompleted
-		rt.turnCompletedCB = origTurnCompleted
-	}()
-	result, err := rt.runOnce(ctx, stateful, replaceHistory, inputMessages, req, onStart, onEvent)
-	producedMu.Lock()
-	out := append([]core.Message(nil), produced...)
-	producedMu.Unlock()
-	return result, out, err
+// captureGoalOutput reuses the ordered transcript, including switch markers,
+// instead of reconstructing stateless continuation history from tool callbacks.
+func (p *serveRunPersistence) captureGoalOutput(out *[]core.Message) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	*out = slices.Clone(p.produced)
 }
 
 func appendGoalToolSpecs(base []core.ToolSpec, goalSpecs []core.ToolSpec) []core.ToolSpec {

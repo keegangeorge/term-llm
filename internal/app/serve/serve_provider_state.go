@@ -16,10 +16,10 @@ type branchTipChecker interface {
 }
 
 func (rt *serveRuntime) restoreProviderState(ctx context.Context, sessionID string) {
-	if rt == nil || rt.store == nil || rt.provider == nil || strings.TrimSpace(sessionID) == "" {
+	if rt == nil || rt.store == nil || rt.selection().Provider == nil || strings.TrimSpace(sessionID) == "" {
 		return
 	}
-	importer, ok := rt.provider.(core.ProviderStateImporter)
+	importer, ok := rt.selection().Provider.(core.ProviderStateImporter)
 	if !ok {
 		return
 	}
@@ -51,7 +51,7 @@ func (rt *serveRuntime) restoreProviderState(ctx context.Context, sessionID stri
 		log.Printf("[serve] validate inherited fork state failed for %s/%s: %v", sessionID, providerKey, valErr)
 	}
 	if !valid {
-		if resetter, ok := rt.provider.(interface{ ResetConversation() }); ok {
+		if resetter, ok := rt.selection().Provider.(interface{ ResetConversation() }); ok {
 			resetter.ResetConversation()
 		}
 		if purge {
@@ -67,7 +67,7 @@ func (rt *serveRuntime) restoreProviderState(ctx context.Context, sessionID stri
 func (rt *serveRuntime) persistProviderState(ctx context.Context, sessionID string) {
 	// A tentative swap can share the source's provider key. Its checkpoint,
 	// including any learned window, only belongs on disk after the swap commits.
-	if rt == nil || rt.swapCandidate.Load() || rt.store == nil || rt.provider == nil || strings.TrimSpace(sessionID) == "" {
+	if rt == nil || rt.swapCandidate.Load() || rt.store == nil || rt.selection().Provider == nil || strings.TrimSpace(sessionID) == "" {
 		return
 	}
 	stateStore, ok := rt.store.(session.ProviderStateStore)
@@ -80,7 +80,7 @@ func (rt *serveRuntime) persistProviderState(ctx context.Context, sessionID stri
 	}
 	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	exporter, ok := rt.provider.(core.ProviderStateExporter)
+	exporter, ok := rt.selection().Provider.(core.ProviderStateExporter)
 	if !ok {
 		if err := stateStore.DeleteProviderState(dbCtx, sessionID, providerKey); err != nil {
 			log.Printf("[serve] delete provider state failed for %s/%s: %v", sessionID, providerKey, err)

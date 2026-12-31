@@ -76,7 +76,8 @@ func collaborativeShellRuntimeAvailable(rt *serveRuntime) (bool, string) {
 	if rt == nil || rt.toolMgr == nil || rt.toolMgr.Registry == nil {
 		return false, "shell tool is unavailable"
 	}
-	if rt.provider == nil || !rt.provider.Capabilities().ToolCalls {
+	current := rt.selection()
+	if current.Provider == nil || !current.Provider.Capabilities().ToolCalls {
 		return false, "active provider does not support tool calls"
 	}
 	if !rt.toolMgr.Registry.HasVisibleShell() {

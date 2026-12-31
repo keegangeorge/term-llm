@@ -3,9 +3,10 @@ package engine
 import (
 	"context"
 	"fmt"
+	"strings"
+
 	"github.com/term-llm/term-llm/internal/llm/core"
 	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
-	"strings"
 )
 
 // applyPendingRequestModelSwitch applies one queued runtime change at the
@@ -50,21 +51,25 @@ func (e *Engine) applyPendingRequestModelSwitch(ctx context.Context, req *core.R
 			return fmt.Errorf("persist model switch boundary: %w", err)
 		}
 	}
-	if err := send.Send(core.Event{
-		Type:                    core.EventModelSwitch,
-		Text:                    targetModel,
-		Model:                   targetModel,
-		ReasoningEffort:         targetEffort,
-		PreviousModel:           previousModel,
-		PreviousReasoningEffort: previousEffort,
-		ProviderTurnIndex:       attempt,
-		ProviderTurnIndexSet:    true,
-		ModelSwitchBoundaryID:   change.BoundaryID,
-	}); err != nil {
+	if err := send.Send(change.event()); err != nil {
 		return err
 	}
 	if req.DebugRaw {
-		env.debugRawRequest(req.DebugRaw, e.provider.Name(), e.provider.Credential(), *req, fmt.Sprintf("Request model switched before turn %d", attempt))
+		provider := e.currentProvider()
+		env.debugRawRequest(req.DebugRaw, provider.Name(), provider.Credential(), *req, fmt.Sprintf("Request model switched before turn %d", attempt))
 	}
 	return nil
+}
+
+// ModelSwapMarker is the durable equivalent of the engine's switch event.
+func (s RuntimeSwitch) ModelSwapMarker(fallbackProvider string) core.ModelSwapMarker {
+	return s.event().ModelSwapMarker(fallbackProvider)
+}
+
+func (s RuntimeSwitch) event() core.Event {
+	return core.Event{
+		Type: core.EventModelSwitch, Text: s.Model, Model: s.Model, Provider: s.Provider, ReasoningEffort: s.ReasoningEffort,
+		PreviousProvider: s.PreviousProvider, PreviousModel: s.PreviousModel, PreviousReasoningEffort: s.PreviousReasoningEffort,
+		ProviderTurnIndex: s.ProviderTurnIndex, ProviderTurnIndexSet: true, ModelSwitchBoundaryID: s.BoundaryID, Refusal: s.Refusal.Clone(),
+	}
 }

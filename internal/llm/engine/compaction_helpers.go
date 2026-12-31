@@ -461,19 +461,22 @@ Aim for roughly 800–1200 words. Prioritize exact current state, pending work, 
 // HandoverTriggerPrompt is the user turn that requests a handover briefing.
 const HandoverTriggerPrompt = "Create the handover briefing now."
 
+// HandoverDocumentPrefix marks the beginning of a handover briefing.
+const HandoverDocumentPrefix = "[Agent Handover: "
+
 // handoverPrefix is prepended to the handover document in the reconstructed message history.
 func handoverPrefix(source, target string) string {
-	return fmt.Sprintf("[Agent Handover: @%s -> @%s]\n\n", source, target)
+	return fmt.Sprintf(HandoverDocumentPrefix+"@%s -> @%s]\n\n", source, target)
 }
 
 // ParseHandoverDocument separates a reconstructed briefing from its provenance.
 // Only the exact prefix emitted by ReconstructHandoverHistory is accepted.
 func ParseHandoverDocument(text string) (source, target, body string, ok bool) {
 	line, body, found := strings.Cut(text, "\n\n")
-	if !found || !strings.HasPrefix(line, "[Agent Handover: @") || !strings.HasSuffix(line, "]") {
+	if !found || !strings.HasPrefix(line, HandoverDocumentPrefix+"@") || !strings.HasSuffix(line, "]") {
 		return "", "", "", false
 	}
-	names := strings.TrimSuffix(strings.TrimPrefix(line, "[Agent Handover: @"), "]")
+	names := strings.TrimSuffix(strings.TrimPrefix(line, HandoverDocumentPrefix+"@"), "]")
 	source, target, found = strings.Cut(names, " -> @")
 	if !found || source == "" || target == "" || strings.ContainsAny(source+target, "\r\n") || strings.Contains(target, " -> @") {
 		return "", "", "", false
@@ -531,6 +534,7 @@ func conversationEndsAtSettledAssistant(messages []core.Message) bool {
 // the outgoing provider. This is the Tier 2 fallback used when file-based
 // handover is not available. The result contains reconstructed messages suitable
 // for the new agent: [new system prompt] + [handover doc] + [assistant ack].
+// An empty document returns an error with a result containing only helper usage.
 func (e CompactionEnv) Handover(ctx context.Context, provider core.Provider, model, currentSystemPrompt, newSystemPrompt string, messages []core.Message, sourceAgent, targetAgent string, config CompactionConfig, options HandoverOptions) (*HandoverResult, error) {
 	if len(messages) == 0 {
 		return nil, fmt.Errorf("no messages to hand over")
@@ -554,7 +558,7 @@ func (e CompactionEnv) Handover(ctx context.Context, provider core.Provider, mod
 		return nil, err
 	}
 	if strings.TrimSpace(collected.Text) == "" {
-		return nil, fmt.Errorf("handover produced empty document")
+		return &HandoverResult{Usage: collected.Usage}, fmt.Errorf("handover produced empty document")
 	}
 
 	// Reconstruct messages for the new agent with the new system prompt while

@@ -1,6 +1,7 @@
 package ask
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -203,17 +204,27 @@ func (b *ProgressiveBridge) HandleEvent(event core.Event) error {
 		b.resetAttemptUsage()
 		return b.send(b.attemptText.Discard())
 	case core.EventModelSwitch:
-		model := event.Model
-		if model == "" {
-			model = event.Text
-		}
-		b.stats.SetModel(model)
+		return b.handleModelSwitch(event)
 	case core.EventSteering:
 		if event.Text != "" {
 			return b.send(ui.SteeringEvent(event.Text, event.SteeringID))
 		}
 	}
 	return nil
+}
+
+func (b *ProgressiveBridge) handleModelSwitch(event core.Event) error {
+	model := cmp.Or(event.Model, event.Text)
+	if model == "" {
+		return nil
+	}
+	b.stats.SetModel(model)
+	switchEvent := ui.ModelSwitchEvent(model, event.ReasoningEffort)
+	if event.Refusal != nil {
+		marker := event.ModelSwapMarker("")
+		switchEvent.ModelSwap = &marker
+	}
+	return b.send(switchEvent)
 }
 
 func (b *ProgressiveBridge) handleToolStart(event *core.Event) error {

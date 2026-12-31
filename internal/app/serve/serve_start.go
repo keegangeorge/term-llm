@@ -346,7 +346,12 @@ func runServePlatforms(ctx context.Context, stop context.CancelFunc, deps serveD
 		}
 		options.flags = *opts
 		options.newRuntime = func(ctx context.Context) (*serveRuntime, error) {
-			return runtimeFactory(ctx, serveRuntimeRequest{Platform: p.Name()})
+			req := serveRuntimeRequest{Platform: p.Name()}
+			if sel, ok := platform.TelegramSessionSelectionFromContext(ctx); ok {
+				req.SessionID = sel.SessionID
+				req.Provider, req.Model = sel.ProviderAndModel()
+			}
+			return runtimeFactory(ctx, req)
 		}
 		settings := composeServePlatformSettings(options)
 		settings.Ready = composeServePlatformReady(startingDone, deps.PlatformReady)

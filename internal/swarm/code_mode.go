@@ -24,10 +24,9 @@ func ParseCodeMode(ctx context.Context, raw json.RawMessage) (Plan, CodeOptions,
 	var model string
 	var source *string
 	var agents []json.RawMessage
-	var override []string
 	if err := decodeCodeObject(raw, map[string]any{
 		"label": &opts.Label, "concurrency": &opts.Concurrency, "max_turns": &opts.MaxTurns,
-		"model": &model, "source": &source, "agents": &agents, "tools": &override,
+		"model": &model, "source": &source, "agents": &agents,
 	}); err != nil {
 		return Plan{}, CodeOptions{}, fmt.Errorf("swarm.run options: %w", err)
 	}
@@ -37,8 +36,8 @@ func ParseCodeMode(ctx context.Context, raw json.RawMessage) (Plan, CodeOptions,
 	if opts.MaxTurns < 0 {
 		return Plan{}, CodeOptions{}, fmt.Errorf("swarm max_turns must not be negative")
 	}
-	if source != nil && (agents != nil || override != nil) {
-		return Plan{}, CodeOptions{}, fmt.Errorf("swarm source cannot be combined with agents or tools")
+	if source != nil && agents != nil {
+		return Plan{}, CodeOptions{}, fmt.Errorf("swarm source cannot be combined with agents")
 	}
 	var spec manifest
 	var plan Plan
@@ -56,7 +55,7 @@ func ParseCodeMode(ctx context.Context, raw json.RawMessage) (Plan, CodeOptions,
 	if err != nil {
 		return Plan{}, CodeOptions{}, err
 	}
-	plan.Tools, err = selectSwarmTools(spec.Tools, override)
+	plan.Tools, err = selectSwarmTools(spec.Tools, nil)
 	if err != nil {
 		return Plan{}, CodeOptions{}, err
 	}

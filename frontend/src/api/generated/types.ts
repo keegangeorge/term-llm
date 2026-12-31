@@ -8,7 +8,7 @@ export type AgentCatalogEntry = { "name": string; "description"?: string; "sourc
 
 export type AgentCatalogResponse = { "agents": (AgentCatalogEntry)[] | null; "selectable"?: (string)[] | null; "approval_actions"?: Record<string, boolean>; };
 
-export type ChildRunProjection = SessionActivityMetrics & { "active"?: SessionActivityActiveTime; "model"?: string; "session_id": string; "parent_session_id": string; "parent_spawn_item_id"?: number; "parent_spawn_call_id"?: string; "title": string; "kind"?: string; "agent"?: string; "label"?: string; "handle"?: string; "task_summary"?: string; "state": SessionSessionStatus; "attention": boolean; "response_id"?: string; "run_epoch"?: number; "live"?: boolean; "steerable"?: boolean; "child_run_id"?: string; "pending_asks"?: number; "revision": number; "started_at"?: number; "ended_at"?: number; "approximate_times"?: boolean; "cost_usd"?: number; "cost_partial"?: boolean; };
+export type ChildRunProjection = SessionActivityMetrics & { "active"?: SessionActivityActiveTime; "model"?: string; "model_handover"?: AgentdtoModelHandover; "session_id": string; "parent_session_id": string; "parent_spawn_item_id"?: number; "parent_spawn_call_id"?: string; "title": string; "kind"?: string; "agent"?: string; "label"?: string; "handle"?: string; "task_summary"?: string; "state": SessionSessionStatus; "attention": boolean; "response_id"?: string; "run_epoch"?: number; "live"?: boolean; "steerable"?: boolean; "child_run_id"?: string; "pending_asks"?: number; "revision": number; "started_at"?: number; "ended_at"?: number; "approximate_times"?: boolean; "cost_usd"?: number; "cost_partial"?: boolean; };
 
 export type CreateWebSessionRequest = { "provider"?: string; "model"?: string; "reasoning_effort"?: string; "reasoning_mode"?: string; "agent"?: string; "project_id"?: string; "worktree_dir"?: string; "no_project"?: boolean; "use_default_workspace"?: boolean; };
 
@@ -118,7 +118,7 @@ export type JobsRunnerType = string;
 
 export type JobsTriggerType = string;
 
-export type SessionactivityAgentTarget = { "agent_id": string; "handle"?: string; "label"?: string; "agent_name"?: string; "run_generation"?: number; "intervention_disposition"?: string; };
+export type SessionactivityAgentTarget = { "agent_id": string; "handle"?: string; "label"?: string; "agent_name"?: string; "run_generation"?: number; "intervention_disposition"?: string; "model_handover"?: AgentdtoModelHandover; };
 
 export type SessioncostAPIValue = { "usd": number | null; "partial": boolean; };
 
@@ -152,9 +152,11 @@ export type CoreGuardianReview = { "duration_ms": number; "state_bytes"?: number
 
 export type CoreJobNotificationProvenance = { "job_id": string; "run_id"?: string; "agent"?: string; "status": string; };
 
-export type CoreModelSwapMarker = { "type": string; "from_provider"?: string; "from_model"?: string; "from_effort"?: string; "from_agent"?: string; "to_provider"?: string; "to_model"?: string; "to_effort"?: string; "to_agent"?: string; "strategy"?: string; "status"?: string; "boundary_id"?: string; "display_text"?: string; };
+export type CoreModelSwapMarker = { "type": string; "from_provider"?: string; "from_model"?: string; "from_effort"?: string; "from_agent"?: string; "to_provider"?: string; "to_model"?: string; "to_effort"?: string; "to_agent"?: string; "strategy"?: string; "status"?: string; "boundary_id"?: string; "display_text"?: string; "refusal"?: CoreRefusalDetails; };
 
 export type CorePathNoteProvenance = { "source_session_id": string; "anchor_message_id"?: number; "source_messages"?: number; "omitted_messages"?: number; "read_files"?: (string)[]; "modified_files"?: (string)[]; "model"?: string; "focus"?: string; };
+
+export type CoreRefusalDetails = { "type"?: string; "code"?: string; "message"?: string; };
 
 export type CoreSkillActivationProvenance = { "name": string; "source": string; "source_path": string; "origin": string; "execution": string; "raw_arguments"?: string; "agent"?: string; "model"?: string; "allowed_tools"?: (string)[]; "allowed_tools_present"?: boolean; "run_id"?: string; "child_session_id"?: string; "status"?: string; "started_at"?: string; "completed_at"?: string; "activated_at": string; };
 
@@ -190,4 +192,8 @@ export type ShareVisibility = string;
 
 export type ToolsSpawnAgentResult = AgentdtoSpawnAgentResult;
 
-export type AgentdtoSpawnAgentResult = { "agent_name": string; "output"?: string; "error"?: string; "type"?: string; "duration_ms"?: number; "session_id"?: string; "agent_id"?: string; "handle"?: string; "label"?: string; "run_generation"?: number; "configured_model"?: string; "cwd"?: string; "turns_granted"?: number; "wake_policy"?: string; "status"?: string; "resumable": boolean; "next"?: string; "notice"?: string; "turns_used"?: number; "last_activity"?: string; "current_tool"?: string; "provider_activity"?: string; "interventions"?: (string)[]; "intervention_disposition"?: string; "cancelled_by_user"?: boolean; };
+export type AgentdtoModelHandover = { "from_provider"?: string; "from_model"?: string; "to_provider"?: string; "to_model"?: string; "refusal"?: AgentdtoModelHandoverRefusal; };
+
+export type AgentdtoModelHandoverRefusal = { "type"?: string; "code"?: string; };
+
+export type AgentdtoSpawnAgentResult = { "agent_name": string; "output"?: string; "error"?: string; "type"?: string; "duration_ms"?: number; "session_id"?: string; "agent_id"?: string; "handle"?: string; "label"?: string; "run_generation"?: number; "configured_model"?: string; "cwd"?: string; "turns_granted"?: number; "wake_policy"?: string; "status"?: string; "resumable": boolean; "next"?: string; "notice"?: string; "turns_used"?: number; "last_activity"?: string; "current_tool"?: string; "provider_activity"?: string; "interventions"?: (string)[]; "intervention_disposition"?: string; "cancelled_by_user"?: boolean; "model_handover"?: AgentdtoModelHandover; };

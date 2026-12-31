@@ -293,9 +293,11 @@ func (m *Model) switchModelWithOptions(providerModel string, opts switchModelOpt
 	m.closeSideLane()
 
 	// Update model state
+	oldInstance := m.provider
 	m.provider = provider
 	// Preserve existing tool registry when creating new engine.
 	m.replaceEngine(engine.NewEngine(provider, m.engine.Tools()))
+	m.cleanupReplacedProvider(oldInstance, provider)
 	m.providerName = provider.Name()
 	m.providerKey = providerName
 	m.modelName = modelName
@@ -334,7 +336,7 @@ func (m *Model) switchModelWithOptions(providerModel string, opts switchModelOpt
 			FromModel:    oldModel,
 			ToProvider:   providerName,
 			ToModel:      modelName,
-			Status:       "started",
+			Status:       core.ModelSwapSucceeded,
 		}
 		if opts.deferMarker {
 			m.deferModelSwitchMarker(marker)

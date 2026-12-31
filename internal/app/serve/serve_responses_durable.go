@@ -167,7 +167,7 @@ func (s *serveServer) pathNotesProvider(sess *session.Session) (core.Provider, e
 	}
 	if s.sessionMgr != nil {
 		if rt, ok := s.sessionMgr.Get(sess.ID); ok && rt != nil {
-			return rt.provider, nil
+			return rt.selection().Provider, nil
 		}
 	}
 	return nil, nil

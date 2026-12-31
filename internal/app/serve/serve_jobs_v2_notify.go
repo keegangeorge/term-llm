@@ -60,7 +60,7 @@ func (s *serveServer) startQueuedAgentNotificationContinuation(ctx context.Conte
 	if s == nil || !s.cfg.ui || rt == nil || rt.hasActiveRun() {
 		return false
 	}
-	model := strings.TrimSpace(rt.defaultModel)
+	model := strings.TrimSpace(rt.selection().Model)
 	previousResponseID := strings.TrimSpace(rt.getLastResponseID())
 	if previousResponseID == "" {
 		previousResponseID = s.latestDurableResponseIDForSession(ctx, sessionID)

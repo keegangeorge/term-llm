@@ -383,7 +383,10 @@ export class ComposerStore {
    */
   followCommittedRuntime(
     session: Session | undefined,
-    options: { committed?: boolean } = {},
+    options: {
+      committed?: boolean;
+      from?: { provider?: string; model?: string; effort?: string };
+    } = {},
   ): void {
     if (!session || options.committed === false) return;
     if (this.host.activeSessionId.peek() !== session.id) return;
@@ -403,64 +406,98 @@ export class ComposerStore {
     const nextReasoning = session.activeReasoningMode || '';
     const normSelected = splitModelEffort(selectedModel, selectedEffort);
     const normNext = splitModelEffort(nextModel, nextEffort || '');
+    const fromProvider = options.from?.provider || '';
+    const fromModel = options.from?.model || '';
+    const fromEffort = options.from?.effort || '';
+    const normFrom = splitModelEffort(fromModel, fromEffort);
+    const pickerMatchesFromModel =
+      Boolean(fromProvider || fromModel) &&
+      (!fromProvider || selectedProvider === fromProvider) &&
+      (!normFrom.model || !selectedModel || normSelected.model === normFrom.model);
 
     const applied =
       this.appliedRuntime && this.appliedRuntime.sessionId === session.id
         ? this.appliedRuntime
         : null;
-    if (!applied) {
-      // Once a newly created session commits a runtime matching the picker,
-      // record it as applied so subsequent remote handovers are followed.
-      if (selectedProvider === nextProvider && normSelected.model === normNext.model) {
-        this.appliedRuntime = {
+    let effectiveApplied = applied;
+    if (!effectiveApplied) {
+      if (pickerMatchesFromModel) {
+        effectiveApplied = {
           sessionId: session.id,
-          provider: nextProvider,
-          model: nextModel,
-          effort: nextEffort,
-          reasoningMode: nextReasoning,
+          provider: fromProvider || selectedProvider,
+          model: fromModel || selectedModel,
+          effort: fromEffort || selectedEffort || undefined,
+          reasoningMode: selectedReasoning,
         };
+      } else {
+        // Once a newly created session commits a runtime matching the picker,
+        // record it as applied so subsequent remote handovers are followed.
+        if (selectedProvider === nextProvider && normSelected.model === normNext.model) {
+          this.appliedRuntime = {
+            sessionId: session.id,
+            provider: nextProvider,
+            model: nextModel,
+            effort: nextEffort,
+            reasoningMode: nextReasoning,
+          };
+        }
+        return;
       }
-      return;
     }
 
-    const normApplied = splitModelEffort(applied.model, applied.effort || '');
+    const normApplied = splitModelEffort(effectiveApplied.model, effectiveApplied.effort || '');
     const pickerMatchesAppliedModel =
-      selectedProvider === applied.provider && normSelected.model === normApplied.model;
+      selectedProvider === effectiveApplied.provider && normSelected.model === normApplied.model;
     const pickerMatchesNextModel =
       selectedProvider === nextProvider && normSelected.model === normNext.model;
 
     if (!pickerMatchesAppliedModel) {
-      // The user changed the picker locally. Only advance `appliedRuntime` once
-      // a committed runtime actually matches that choice (e.g. initiator's own
-      // swap committed); otherwise keep the local override / retry target.
-      if (pickerMatchesNextModel) {
-        this.appliedRuntime = {
+      if (pickerMatchesFromModel && !pickerMatchesNextModel) {
+        effectiveApplied = {
           sessionId: session.id,
-          provider: nextProvider,
-          model: nextModel,
-          effort: nextEffort,
-          reasoningMode: nextReasoning,
+          provider: fromProvider || selectedProvider,
+          model: fromModel || selectedModel,
+          effort: fromEffort || selectedEffort || undefined,
+          reasoningMode: effectiveApplied.reasoningMode,
         };
+      } else {
+        // The user changed the picker locally. Only advance `appliedRuntime` once
+        // a committed runtime actually matches that choice (e.g. initiator's own
+        // swap committed); otherwise keep the local override / retry target.
+        if (pickerMatchesNextModel) {
+          this.appliedRuntime = {
+            sessionId: session.id,
+            provider: nextProvider,
+            model: nextModel,
+            effort: nextEffort,
+            reasoningMode: nextReasoning,
+          };
+        }
+        return;
       }
-      return;
     }
 
+    const normEffectiveApplied = splitModelEffort(
+      effectiveApplied.model,
+      effectiveApplied.effort || '',
+    );
     const modelChanged =
       Boolean(nextProvider || nextModel) &&
-      (applied.provider !== nextProvider || normApplied.model !== normNext.model);
-    const appliedEffectiveEffort = applied.effort ?? (normApplied.effort || undefined);
+      (effectiveApplied.provider !== nextProvider || normEffectiveApplied.model !== normNext.model);
+    const appliedEffectiveEffort =
+      effectiveApplied.effort ?? (normEffectiveApplied.effort || undefined);
     const pickerMatchesAppliedEffort =
       appliedEffectiveEffort === undefined
         ? !selectedEffort
-        : normSelected.effort === normApplied.effort;
-    const effortChanged = nextEffort !== undefined && nextEffort !== applied.effort;
+        : normSelected.effort === normEffectiveApplied.effort;
+    const effortChanged = nextEffort !== undefined && nextEffort !== effectiveApplied.effort;
     const shouldFollowEffort =
       pickerMatchesAppliedEffort &&
       (modelChanged || (effortChanged && !this.draftPinsEffort(session.id)));
     const reasoningChanged =
       Boolean(nextReasoning) &&
-      nextReasoning !== applied.reasoningMode &&
-      (!selectedReasoning || selectedReasoning === applied.reasoningMode);
+      nextReasoning !== effectiveApplied.reasoningMode &&
+      (!selectedReasoning || selectedReasoning === effectiveApplied.reasoningMode);
 
     if (!modelChanged && !shouldFollowEffort && !reasoningChanged) return;
 
@@ -478,10 +515,10 @@ export class ComposerStore {
     });
     this.appliedRuntime = {
       sessionId: session.id,
-      provider: modelChanged ? nextProvider : applied.provider,
-      model: modelChanged ? nextModel : applied.model,
-      effort: shouldFollowEffort ? nextEffort : applied.effort,
-      reasoningMode: reasoningChanged ? nextReasoning : applied.reasoningMode,
+      provider: modelChanged ? nextProvider : effectiveApplied.provider,
+      model: modelChanged ? nextModel : effectiveApplied.model,
+      effort: shouldFollowEffort ? nextEffort : effectiveApplied.effort,
+      reasoningMode: reasoningChanged ? nextReasoning : effectiveApplied.reasoningMode,
     };
   }
 

@@ -26,7 +26,7 @@ func (e *Engine) persistentProvider(req core.Request) (core.PersistentProvider, 
 	if err := core.ValidatePersistentRequest(req); err != nil || req.Persistent == nil {
 		return nil, err
 	}
-	p, ok := env.unwrapProvider(e.provider).(core.PersistentProvider)
+	p, ok := env.unwrapProvider(e.currentProvider()).(core.PersistentProvider)
 	if !ok {
 		return nil, errors.New("persistent reasoning is not supported by this provider")
 	}
@@ -36,7 +36,7 @@ func (e *Engine) persistentProvider(req core.Request) (core.PersistentProvider, 
 func (e *Engine) runPersistent(ctx context.Context, req core.Request, send corestream.Sender, clock bool) error {
 	ctx, cancel := req.Persistent.WithDeadline(ctx)
 	defer cancel()
-	defer resetProviderConversation(e.provider)
+	defer func() { resetProviderConversation(e.currentProvider()) }()
 	defer e.markSteeringRunNonConsuming()
 	if clock {
 		ctx = context.WithValue(ctx, persistentClockKey{}, req.Persistent)
@@ -48,7 +48,7 @@ func (e *Engine) runPersistent(ctx context.Context, req core.Request, send cores
 	}
 	err := send.Send(core.Event{Type: core.EventPhase, Text: phase})
 	if err == nil {
-		err = e.runLoop(ctx, req, send)
+		err = e.runLoop(ctx, req, send, runLoopState{})
 	}
 	if errors.Is(context.Cause(ctx), core.ErrPersistentDeadlineExceeded) {
 		return core.ErrPersistentDeadlineExceeded

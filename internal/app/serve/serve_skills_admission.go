@@ -57,7 +57,7 @@ func (s *serveServer) startServeMainSkill(w http.ResponseWriter, r *http.Request
 	peer := linkedRuntimePrincipal(r.Context())
 	run, err := s.startResponseRun(runtime, true, false, inputMessages, core.Request{
 		SessionID:           sess.ID,
-		Model:               runtime.defaultModel,
+		Model:               runtime.selection().Model,
 		AllowedTools:        append([]string(nil), activation.AllowedTools...),
 		AllowedToolsPresent: activation.AllowedToolsPresent,
 	}, sess.ID, startResponseRunOptions{

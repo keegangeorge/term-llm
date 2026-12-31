@@ -34,12 +34,17 @@ func (s *SQLiteStore) addMessageAutoSequence(ctx context.Context, sessionID stri
 	if maxSeq.Valid {
 		sequence = int(maxSeq.Int64) + 1
 	}
+	if commit := switchCommitFrom(ctx); commit != nil && commit.KeepRedo {
+		if sequence, err = s.nextSequenceKeepingRedo(ctx, conn, sessionID, sequence); err != nil {
+			return 0, 0, 0, err
+		}
+	}
 
 	id, rev, err := s.insertMessageAndBumpSession(ctx, conn, sessionID, msg, partsJSON, sequence)
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	if err := checkpointResponseRunFenceTx(ctx, conn, sessionID, rev); err != nil {
+	if err := s.finishTranscriptWriteTx(ctx, conn, sessionID, rev); err != nil {
 		return 0, 0, 0, err
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {

@@ -1759,7 +1759,7 @@ func TestPopulateMissingToolResultNames_UsesHistory(t *testing.T) {
 		}},
 	}}
 
-	populateMissingToolResultNames(messages, history)
+	wire.PopulateToolResultNames(messages, history)
 
 	if got := messages[0].Parts[0].ToolResult.Name; got != "read_file" {
 		t.Fatalf("tool result name = %q, want %q", got, "read_file")
@@ -2011,10 +2011,10 @@ func TestParseChatMessages_AssistantImageContent(t *testing.T) {
 }
 
 func TestParseToolChoice(t *testing.T) {
-	if got := parseToolChoice(json.RawMessage(`"none"`)); got.Mode != core.ToolChoiceNone {
+	if got := wire.ParseToolChoice(json.RawMessage(`"none"`)); got.Mode != core.ToolChoiceNone {
 		t.Fatalf("mode = %s, want none", got.Mode)
 	}
-	if got := parseToolChoice(json.RawMessage(`{"type":"function","name":"shell"}`)); got.Mode != core.ToolChoiceName || got.Name != "shell" {
+	if got := wire.ParseToolChoice(json.RawMessage(`{"type":"function","name":"shell"}`)); got.Mode != core.ToolChoiceName || got.Name != "shell" {
 		t.Fatalf("name choice = %#v", got)
 	}
 }

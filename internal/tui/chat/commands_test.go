@@ -1384,6 +1384,7 @@ func TestCycleEffortShortcutUnsupportedPreservesDraft(t *testing.T) {
 
 func TestCmdEffortSwitchesOpenAIEffort(t *testing.T) {
 	m, store := newEffortCmdTestModel("openai", "gpt-5.4-high")
+	m.messages = []session.Message{*session.NewMessage(m.sess.ID, core.AssistantText("prior answer"), 0)}
 
 	result, cmd := m.cmdEffort([]string{"medium"})
 	rm := result.(*Model)
@@ -1395,6 +1396,13 @@ func TestCmdEffortSwitchesOpenAIEffort(t *testing.T) {
 	}
 	if rm.sess.Model != "gpt-5.4-medium" || store.updated == nil {
 		t.Fatalf("session/store not updated: sess=%#v updated=%#v", rm.sess, store.updated)
+	}
+	if len(store.added) != 1 {
+		t.Fatalf("persisted messages = %d, want one switch marker", len(store.added))
+	}
+	marker, ok := core.ParseModelSwapMarker(store.added[0].ToLLMMessage())
+	if !ok || marker.Status != core.ModelSwapSucceeded {
+		t.Fatalf("already-applied effort switch marker = %+v, parsed %v", marker, ok)
 	}
 }
 
@@ -1620,7 +1628,7 @@ func TestPendingStreamingEffortAppliesOnStreamDone(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected deferred model-swap marker before next user turn, got %#v", rm.messages[1])
 	}
-	if marker.FromModel != "gpt-5.4-high" || marker.ToModel != "gpt-5.4-medium" {
+	if marker.FromModel != "gpt-5.4-high" || marker.ToModel != "gpt-5.4-medium" || marker.Status != core.ModelSwapSucceeded {
 		t.Fatalf("unexpected marker: %#v", marker)
 	}
 	if rm.messages[2].Role != core.RoleUser || rm.messages[2].TextContent != "next prompt" {
@@ -3447,7 +3455,7 @@ func TestSwitchModel_WithExistingHistoryPersistsModelSwapEventMarker(t *testing.
 	if !ok {
 		t.Fatalf("failed to parse model-swap marker: %#v", markerMsg)
 	}
-	if marker.FromProvider != "old" || marker.FromModel != "old-model" || marker.ToProvider != "debug" || marker.ToModel != "fast" || marker.Status != "started" {
+	if marker.FromProvider != "old" || marker.FromModel != "old-model" || marker.ToProvider != "debug" || marker.ToModel != "fast" || marker.Status != core.ModelSwapSucceeded {
 		t.Fatalf("unexpected marker: %#v", marker)
 	}
 	if len(store.added) != 1 || store.added[0].Role != core.RoleEvent {

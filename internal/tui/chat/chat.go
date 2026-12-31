@@ -196,6 +196,9 @@ type Model struct {
 	messagesMu                 sync.Mutex // Protects messages read by the compaction callback.
 	compactionApplyMu          sync.Mutex
 	pendingCompactionApplies   []compactionAppliedMsg
+	refusalHandovers           streamview.HandoverQueue
+	streamRefusalMarkers       []session.Message // Buffered refusal markers for store-less sessions
+	refusalHandoverSyncNeeded  bool
 	streaming                  bool
 	transcriptMutationInFlight bool
 	shareInFlight              bool

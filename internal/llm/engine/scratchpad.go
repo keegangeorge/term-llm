@@ -8,6 +8,7 @@ import (
 
 	"github.com/term-llm/term-llm/internal/llm/core"
 	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
+	"github.com/term-llm/term-llm/internal/llm/engine/refusalhandover"
 
 	internalreasoning "github.com/term-llm/term-llm/internal/reasoning"
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
@@ -51,38 +52,65 @@ type simpleScratchpad struct {
 	metrics              core.TurnMetrics
 	done                 core.Event
 	hasDiscardableOutput bool
+	committed            bool
 }
 
-func (e *Engine) runSimpleScratchpad(ctx context.Context, req core.Request, send corestream.Sender) error {
+type simpleScratchpadState struct {
+	runID    string
+	handover *refusalhandover.State
+}
+
+func (e *Engine) runSimpleScratchpad(ctx context.Context, req core.Request, send corestream.Sender, states ...simpleScratchpadState) error {
+	var state simpleScratchpadState
+	if len(states) > 0 {
+		state = states[0]
+	}
 	turnCallback := e.getTurnCallback()
 	snapshotCallback := e.getSnapshotCallback()
 	var scratch simpleScratchpad
 	var stream core.Stream
 	var priorErr error
+	modelSwitchOrdinal := 0
 	for retry := 0; ; retry++ {
+		provider := e.currentProvider()
 		e.applyPendingServiceTier(&req)
 		providerReq := e.prepareProviderRequest(req)
 		e.ClearInlineFlush()
-		var err error
-		stream, err = e.provider.Stream(ctx, providerReq)
-		if err != nil {
-			return err
-		}
-		e.rememberTurnRequest(req)
-
 		scratch = simpleScratchpad{done: core.Event{Type: core.EventDone}}
-		failed, sendErr := e.readSimpleScratchpad(ctx, stream, req.DebugRaw, send, &scratch, snapshotCallback)
-		_ = stream.Close()
-		if sendErr != nil {
-			return sendErr
+		var openErr error
+		stream, openErr = provider.Stream(ctx, providerReq)
+		failed := openErr
+		if openErr == nil {
+			e.rememberTurnRequest(req)
+			var sendErr error
+			failed, sendErr = e.readSimpleScratchpad(ctx, stream, req.DebugRaw, send, &scratch, snapshotCallback)
+			_ = stream.Close()
+			if sendErr != nil {
+				return sendErr
+			}
+			if failed == nil {
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if scratch.committed {
+				return failed
+			}
 		}
-		if failed == nil {
-			break
+		action, nextErr := e.handleSimpleScratchpadRefusal(ctx, provider, &req, send, state.runID, &modelSwitchOrdinal, state.handover, &scratch.hasDiscardableOutput, failed)
+		if action == simpleHandoverPromoteLoop {
+			return e.promoteSimpleToLoop(ctx, req, send, state.runID, modelSwitchOrdinal, state.handover)
 		}
-		if err := ctx.Err(); err != nil {
-			return err
+		if action == simpleHandoverRetry {
+			retry = -1
+			priorErr = nil
+			continue
 		}
-		if retry >= defaultUncommittedStreamMaxRetries || !isUncommittedReplayableStreamError(failed) {
+		if nextErr != nil {
+			return nextErr
+		}
+		if openErr != nil || retry >= defaultUncommittedStreamMaxRetries || !isUncommittedReplayableStreamError(failed) {
 			return failed
 		}
 		priorErr = failed
@@ -150,6 +178,9 @@ func (e *Engine) readSimpleScratchpad(ctx context.Context, stream core.Stream, d
 			scratch.hasDiscardableOutput = true
 		case core.EventImageGenerated:
 			scratch.hasDiscardableOutput = true
+		case core.EventDiscoveryCall, core.EventDiscoveryOutput:
+			// Even unplanned discovery events are forwarded and cannot be replayed.
+			scratch.committed = true
 		case core.EventToolActivity:
 			scratch.recordToolActivity(ctx, event.ToolActivity, snapshotCallback)
 			continue
@@ -178,7 +209,7 @@ func (s *simpleScratchpad) recordToolActivity(ctx context.Context, activity *cor
 		return
 	}
 	s.providerReplayParts = upsertToolActivityPart(s.providerReplayParts, activity)
-	s.hasDiscardableOutput = true
+	s.committed = true
 	if snapshotCallback == nil {
 		return
 	}

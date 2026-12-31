@@ -13,7 +13,7 @@ import (
 // of runtime, persistence, admission, or execution.
 func (s *serveServer) buildResponsesLLMRequest(req responsesCreateRequest, runtime *serveRuntime, sessionID string, firstParty bool) core.Request {
 	searchFromTools, ptc, requested, passthrough := wire.ParseRequestedTools(req.Tools)
-	toolChoice := parseToolChoice(req.ToolChoice)
+	toolChoice := wire.ParseToolChoice(req.ToolChoice)
 	tools := appendResponsePassthroughTools(responseServerTools(runtime, requested, req.IncludeServerTools || firstParty), passthrough, runtime.toolMap)
 	if len(tools) == 0 {
 		toolChoice = core.ToolChoice{}
@@ -99,7 +99,7 @@ func (req responsesCreateRequest) resolveRuntimeTurnOptions(rt *serveRuntime, or
 		err = rt.modelPolicy.CheckPersistent(rt.modelPolicyConfig, rt.agentName, provider, model)
 	}
 	if err == nil && req.Swarm {
-		swarm, err = req.resolveSwarmModel(rt.providerKey, originalModel, model)
+		swarm, err = req.resolveSwarmModel(rt.selection().Key, originalModel, model)
 	}
 	return
 }

@@ -29,7 +29,7 @@ func (rt *serveRuntime) usageModel() string {
 			return model
 		}
 	}
-	return strings.TrimSpace(rt.defaultModel)
+	return strings.TrimSpace(rt.selection().Model)
 }
 
 // observedUsageModel is the model the runtime last billed a request to.
@@ -37,6 +37,9 @@ func (rt *serveRuntime) observedUsageModel() string {
 	a := &rt.stats
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.billingModel != "" {
+		return a.billingModel
+	}
 	if a.stats == nil {
 		return ""
 	}
@@ -159,6 +162,7 @@ func (rt *serveRuntime) abortTurnTiming(timing modelUsageTiming) {
 // serveStats is independent of the run lock. Never seed it from durable totals:
 // those totals have neither request boundaries nor historical model identities.
 type serveStats struct {
+	billingModel    string // Committed by the engine, ahead of buffered display events.
 	childrenStarted map[string]bool
 	mu              sync.Mutex
 	stats           *ui.SessionStats
@@ -197,6 +201,7 @@ func (rt *serveRuntime) startStats(model string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.init()
+	a.billingModel = ""
 	a.stats.SetModel(model)
 	a.stats.RequestStart()
 	a.running = true

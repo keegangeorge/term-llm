@@ -5,6 +5,9 @@ import (
 	"errors"
 
 	"github.com/term-llm/term-llm/internal/app/serve/livecontrol"
+	"github.com/term-llm/term-llm/internal/app/serve/modelswap"
+	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/session"
 )
 
 func (s *serveServer) liveModelControl(ctx context.Context, record *liveSession, sessionID string, request livecontrol.ModelRequest) (string, error) {
@@ -55,7 +58,7 @@ func (s *serveServer) switchLiveModel(ctx context.Context, record *liveSession, 
 		return current, errServeSessionBusy
 	}
 	sameModel := next.Provider == current.Provider && next.Model == current.Model
-	if sameModel && old.defaultModel == next.Model {
+	if sameModel && old.selection().Model == next.Model {
 		if !s.lockLiveModelBinding(record, id) {
 			return current, errLiveCallEnded
 		}
@@ -64,7 +67,11 @@ func (s *serveServer) switchLiveModel(ctx context.Context, record *liveSession, 
 			if err := old.modelPolicy.CheckWithConfig(s.cfgRef, old.agentName, next.Provider, next.PolicyModel()); err != nil {
 				return current, err
 			}
-			if err := old.persistResponseEffortChange(ctx, id, next.Effort); err != nil {
+			change, err := old.responseSettingsSwitch(ctx, id, "", next.Effort)
+			if err == nil && change != nil {
+				err = s.commitIdleModelSwitch(ctx, old, change, change.Session(), false)
+			}
+			if err != nil {
 				return current, err
 			}
 			current.Effort = next.Effort
@@ -89,7 +96,8 @@ func (s *serveServer) switchLiveModel(ctx context.Context, record *liveSession, 
 			candidate.Close()
 		}
 	}()
-	selected := liveModelRef{Provider: runtimeProviderKey(candidate), Model: candidate.defaultModel, Label: candidate.defaultModel, Effort: next.Effort}
+	target := candidate.selection()
+	selected := liveModelRef{Provider: runtimeProviderKey(candidate), Model: target.Model, Label: target.Model, Effort: next.Effort}
 	if selected.Model == "" || !s.offersProvider(selected.Provider) || (next.Provider != "" && (selected.Provider != next.Provider || selected.Model != next.Model)) {
 		return current, errors.New("model not available")
 	}
@@ -112,7 +120,7 @@ func (s *serveServer) switchLiveModel(ctx context.Context, record *liveSession, 
 	seedRuntimeHistory(candidate, old.history, old.historyPersisted)
 	candidate.search, candidate.maxTurns, candidate.forceExternalSearch = old.search, old.maxTurns, old.forceExternalSearch
 	candidate.autoCompact, candidate.approvalDefault = old.autoCompact, old.approvalDefault
-	if err := s.publishLiveModel(ctx, record, id, old, candidate, &selected, sameModel); err != nil {
+	if err := s.publishLiveModel(ctx, record, id, old, candidate, current, &selected, sameModel); err != nil {
 		return current, err
 	}
 	published = true
@@ -124,12 +132,25 @@ func (s *serveServer) switchLiveModel(ctx context.Context, record *liveSession, 
 
 // Serialize the final commit and event with live.session_changed, but never
 // hold the call lock while constructing providers or loading the transcript.
-func (s *serveServer) publishLiveModel(ctx context.Context, record *liveSession, id string, old, candidate *serveRuntime, selected *liveModelRef, sameModel bool) error {
+func (s *serveServer) publishLiveModel(ctx context.Context, record *liveSession, id string, old, candidate *serveRuntime, previous liveModelRef, selected *liveModelRef, sameModel bool) error {
 	if !s.lockLiveModelBinding(record, id) {
 		return errLiveCallEnded
 	}
 	defer record.mu.Unlock()
-	if err := s.syncPersistedSessionRuntime(ctx, id, candidate, selected.Model, selected.Effort, "", !sameModel, "", false); err != nil {
+	saveCtx := ctx
+	// A default model may name its effort as a suffix. The session stores it apart.
+	fromModel, fromEffort := normalizeProviderModelEffort(previous.Provider, previous.Model, previous.Effort)
+	toModel, toEffort := normalizeProviderModelEffort(selected.Provider, selected.Model, selected.Effort)
+	if selected.Provider != previous.Provider || toModel != fromModel || toEffort != fromEffort {
+		change := modelswap.NewSwitch(id, core.ModelSwapMarker{
+			FromProvider: previous.Provider, FromModel: fromModel, FromEffort: fromEffort,
+			ToProvider: selected.Provider, ToModel: toModel, ToEffort: toEffort, Status: core.ModelSwapSucceeded,
+		})
+		saveCtx = modelswap.WithSave(ctx, func(sess *session.Session, withEstimate bool) error {
+			return s.commitIdleModelSwitch(ctx, candidate, change, sess, withEstimate)
+		})
+	}
+	if err := s.syncPersistedSessionRuntime(saveCtx, id, candidate, selected.Model, selected.Effort, "", !sameModel, "", false); err != nil {
 		return err
 	}
 	m := s.sessionMgr

@@ -80,6 +80,7 @@ type ChildRunResult struct {
 	Output         string
 	Provider       string
 	Model          string
+	ModelHandover  *tools.ModelHandover
 	StartedAt      time.Time
 	CompletedAt    time.Time
 	// Interventions are human corrections applied to this run while it executed,

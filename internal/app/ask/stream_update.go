@@ -35,6 +35,8 @@ func (m askStreamModel) handleStreamEventMessage(msg askStreamEventMsg) (tea.Mod
 		innerMsg = askReasoningMsg(ev)
 	case ui.StreamEventAttemptDiscard:
 		innerMsg = askAttemptDiscardMsg{}
+	case ui.StreamEventModelSwitch:
+		m.handleModelSwitch(ev)
 	case ui.StreamEventImage:
 		innerMsg = askImageMsg(ev.ImagePath)
 	case ui.StreamEventMedia:
@@ -70,6 +72,17 @@ func (m askStreamModel) handleStreamEventMessage(msg askStreamEventMsg) (tea.Mod
 		}
 	}
 	return m, innerCmd
+}
+
+func (m *askStreamModel) handleModelSwitch(ev ui.StreamEvent) {
+	if ev.ModelSwap == nil {
+		return
+	}
+	m.retryStatus = ""
+	if m.subagentTracker != nil {
+		m.subagentTracker.SetMainProviderModel(ev.ModelSwap.ToProvider, ev.ModelSwap.ToModel)
+	}
+	writeRefusalNotice(m.stderr, ev.ModelSwap)
 }
 
 func (m askStreamModel) handleReasoningMessage(msg askReasoningMsg) (tea.Model, tea.Cmd) {

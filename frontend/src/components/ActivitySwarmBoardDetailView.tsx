@@ -15,6 +15,14 @@ interface BoardResult {
 
 const localClock = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
 
+function workerTone(name: string): number {
+  // Keep numbered workers in sequence and give custom names a stable color across refreshes.
+  if (/^[a-z]\d+$/i.test(name)) return Number(name.slice(1)) % 4;
+  let tone = 0;
+  for (const char of name) tone = (tone * 31 + char.charCodeAt(0)) % 4;
+  return tone;
+}
+
 export function ActivitySwarmBoardDetailView({
   scope,
   board,
@@ -108,7 +116,7 @@ export function ActivitySwarmBoardDetailView({
                     const time = new Date(post.created_at);
                     return (
                       <li key={post.id} class="swarm-board-post">
-                        <bdi class="swarm-board-worker" data-tone={Number(post.from.slice(1)) % 4}>
+                        <bdi class="swarm-board-worker" data-tone={workerTone(post.from)}>
                           {post.from}
                         </bdi>
                         <bdi class="swarm-board-agent">{post.agent}</bdi>

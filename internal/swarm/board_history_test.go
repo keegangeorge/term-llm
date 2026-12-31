@@ -118,10 +118,9 @@ func TestBoardHistoryRetention(t *testing.T) {
 
 func TestBoardHistoryCaptureAndLabels(t *testing.T) {
 	var history BoardHistory
-	history.Start("session", "Read only", Plan{Tools: []Definition{{Name: "board_read"}}}, NewBoard())()
 	history.Start(" \t", "Unscoped", historyTestPlan(), NewBoard())()
-	if len(history.Summaries("session")) != 0 || len(history.Summaries(" \t")) != 0 {
-		t.Fatal("captured disabled or unscoped board")
+	if len(history.Summaries(" \t")) != 0 {
+		t.Fatal("captured unscoped board")
 	}
 	for _, label := range []string{"", "line 1\nline 2", "@developer", strings.Repeat("a", 77)} {
 		history.Start("session", label, historyTestPlan(), NewBoard())

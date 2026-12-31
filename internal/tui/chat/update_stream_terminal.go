@@ -26,6 +26,8 @@ func (m *Model) handleStreamError(msg streamEventMsg, ev ui.StreamEvent, state *
 		return model, command, true, nil, nil
 	}
 	m.applyAllPendingCompactionsToUI(msg.generation)
+	handoverCmd := m.applyPendingRefusalHandoversToUI(msg.generation)
+	m.syncEngineAfterRefusalHandover()
 	if ev.Err != nil {
 		m.finalizeStreamStats()
 		m.setRetryStatus("")
@@ -41,6 +43,7 @@ func (m *Model) handleStreamError(msg streamEventMsg, ev ui.StreamEvent, state *
 		m.preserveStreamingContentOnError()
 		errorOutputCmds := m.flushStreamingContentOnErrorToScrollback()
 		hadScrollbackOutput := len(errorOutputCmds) > 0
+		m.finalizeStreamRefusalMarkers()
 		salvageResult := m.salvageInterruptedAssistantMessage()
 		m.resetCurrentReasoning()
 		m.streaming = false
@@ -105,15 +108,18 @@ func (m *Model) handleStreamError(msg streamEventMsg, ev ui.StreamEvent, state *
 			// Rush is a continuous handoff, not a failed conversation. A
 			// queued ClearScreen can erase the next frame while startup waits.
 			if m.steeringHandoff != "" {
-				return m, tea.Batch(footerCmd, titleCmd), true, nil, nil
+				return m, tea.Batch(footerCmd, titleCmd, handoverCmd), true, nil, nil
 			}
-			return m, tea.Batch(tea.ClearScreen, footerCmd, titleCmd), true, nil, nil
+			return m, tea.Batch(tea.ClearScreen, footerCmd, titleCmd, handoverCmd), true, nil, nil
 		}
 		if titleCmd != nil {
 			errorOutputCmds = append(errorOutputCmds, titleCmd)
 		}
 		if footerCmd != nil {
 			errorOutputCmds = append(errorOutputCmds, footerCmd)
+		}
+		if handoverCmd != nil {
+			errorOutputCmds = append(errorOutputCmds, handoverCmd)
 		}
 		if hadScrollbackOutput {
 			m.inlineCompletionPending = true
@@ -128,6 +134,10 @@ func (m *Model) handleStreamError(msg streamEventMsg, ev ui.StreamEvent, state *
 func (m *Model) handleStreamDone(msg streamEventMsg, ev ui.StreamEvent, state *streamCommandBuffer) (tea.Model, tea.Cmd, bool, []tea.Cmd, []tea.Cmd) {
 	m.finalizeStreamStats()
 	m.applyAllPendingCompactionsToUI(msg.generation)
+	if cmd := m.applyPendingRefusalHandoversToUI(msg.generation); cmd != nil {
+		state.cmds = append(state.cmds, cmd)
+	}
+	m.syncEngineAfterRefusalHandover()
 	m.setRetryStatus("")
 	m.currentTokens = ev.Tokens
 	m.resetAttemptUsage()
@@ -261,6 +271,7 @@ func (m *Model) syncFinishedStreamTranscript(state *streamCommandBuffer) {
 	// Keep full scrollback loaded for live sessions, but recompute the
 	// compacted-window prefix so the next LLM request skips old history.
 	if m.store != nil {
+		m.streamRefusalMarkers = nil
 		ctx := context.Background()
 		if err := m.refreshSessionFromStore(ctx); err != nil {
 			_, cmd := m.showFooterError(fmt.Sprintf("Session refresh failed after compaction: %v", err))
@@ -282,6 +293,7 @@ func (m *Model) syncFinishedStreamTranscript(state *streamCommandBuffer) {
 		_ = m.store.UpdateStatus(ctx, m.sess.ID, session.StatusComplete)
 	} else {
 		// No store - append locally for in-memory only sessions
+		m.flushStreamRefusalMarkersToMessages()
 		responseContent := m.currentResponse.String()
 		if responseContent != "" {
 			part := core.Part{Type: core.PartText, Text: responseContent}

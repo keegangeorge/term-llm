@@ -23,6 +23,7 @@ import (
 	"github.com/term-llm/term-llm/internal/tools"
 	"github.com/term-llm/term-llm/internal/tools/sessionrecall"
 	"github.com/term-llm/term-llm/internal/tui/chat/agentbarrier"
+	"github.com/term-llm/term-llm/internal/tui/chat/streamview"
 	"github.com/term-llm/term-llm/internal/ui"
 )
 
@@ -105,6 +106,7 @@ func (m *Model) appendStreamingContextTurnMessages(turnMessages []core.Message) 
 func (m *Model) clearStreamCallbacks() {
 	if m.runner == nil {
 		m.engine.SetAssistantSnapshotCallback(nil)
+		m.engine.SetRuntimeSwitchCallback(nil)
 		m.engine.SetResponseCompletedCallback(nil)
 		m.engine.SetTurnCompletedCallback(nil)
 		m.engine.SetCompactionCallback(nil)
@@ -122,18 +124,23 @@ func (m *Model) clearStreamCallbacks() {
 // streamPersistenceCallbacks builds callbacks so assistant messages and tool
 // results persist incrementally as the turn progresses.
 func (m *Model) streamPersistenceCallbacks(streamStart time.Time) (engine.AssistantSnapshotCallback, engine.ResponseCompletedCallback, engine.TurnCompletedCallback) {
+	return m.streamPersistenceCallbacksWithRuntime(streamStart, m.newStreamActiveRuntime())
+}
+
+func (m *Model) streamPersistenceCallbacksWithRuntime(streamStart time.Time, active *streamview.ActiveRuntime) (engine.AssistantSnapshotCallback, engine.ResponseCompletedCallback, engine.TurnCompletedCallback) {
 	streamSess := m.sess
 	streamSessionID := ""
 	if streamSess != nil {
 		streamSessionID = streamSess.ID
 	}
+	runEngine := m.engine
 	reasoningCfg := m.effectiveReasoningConfig()
 	boundary := m.runBoundary
 	boundaryRunID := ""
 	if boundary != nil {
 		boundaryRunID = boundary.RunID()
 	}
-	captureProvider := m.providerContextCapture()
+	captureProvider := active.CaptureProvider
 	staleStreamSession := func() bool {
 		return streamSessionID != "" && (m.sess == nil || m.sess.ID != streamSessionID)
 	}
@@ -257,8 +264,8 @@ func (m *Model) streamPersistenceCallbacks(streamStart time.Time) (engine.Assist
 		}
 		m.pendingMu.Unlock()
 		if m.store != nil && streamSess != nil {
-			m.recordDurableTurnUsage(ctx, streamSess.ID, metrics.Usage(), metrics.ToolCalls)
-			m.persistContextEstimate(ctx)
+			m.recordDurableTurnUsageForModel(ctx, streamSess.ID, active.ModelName(), metrics.Usage(), metrics.ToolCalls)
+			streamview.PersistContextEstimate(ctx, m.store, streamSess.ID, runEngine)
 		}
 		return nil
 	}
@@ -791,6 +798,8 @@ func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn, inten
 	ctx, cancel := context.WithCancel(ctx)
 	m.streamGeneration++
 	m.discardPendingCompactionsBeforeGeneration(m.streamGeneration)
+	m.refusalHandovers.DiscardBefore(m.streamGeneration)
+	m.streamRefusalMarkers = nil
 	streamGeneration := m.streamGeneration
 	m.streamCleanupFunc = cancel
 	m.streamCancelFunc = func() {
@@ -905,9 +914,13 @@ func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn, inten
 			}
 		}
 
-		assistantSnapshotCB, responseCompletedCB, turnCompletedCB := m.streamPersistenceCallbacks(m.streamStartTime)
+		streamSess := m.sess
+		activeRuntime := m.newStreamActiveRuntime()
+		runtimeSwitchCB := m.streamRuntimeSwitchCallback(streamSess, streamGeneration, activeRuntime)
+		assistantSnapshotCB, responseCompletedCB, turnCompletedCB := m.streamPersistenceCallbacksWithRuntime(m.streamStartTime, activeRuntime)
 		if m.runner == nil {
 			m.engine.SetAssistantSnapshotCallback(assistantSnapshotCB)
+			m.engine.SetRuntimeSwitchCallback(runtimeSwitchCB)
 			m.engine.SetResponseCompletedCallback(responseCompletedCB)
 			m.engine.SetTurnCompletedCallback(turnCompletedCB)
 		}
@@ -918,7 +931,6 @@ func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn, inten
 
 		// Set up compaction callback to update in-memory state and persist.
 		// This runs on the engine goroutine, so we protect m.messages with a mutex.
-		streamSess := m.sess
 		compactionCB := m.streamCompactionCallback(streamSess, streamGeneration)
 		if m.runner == nil {
 			m.engine.SetCompactionCallback(compactionCB)
@@ -935,6 +947,8 @@ func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn, inten
 			m.contextEstimateMu.Unlock()
 			return m.store.AddMessage(cbCtx, streamSess.ID, session.NewMessage(streamSess.ID, msg, -1))
 		}
+		runEngine, runProvider := m.engine, m.provider
+		runProviderKey, runModel := strings.TrimSpace(m.providerKey), strings.TrimSpace(m.modelName)
 		runWithAdapter := func(runCtx context.Context, streamAdapter *ui.StreamAdapter) {
 			runCtx = session.WithModelSelectionRecording(runCtx, m.store, req.SessionID)
 			runCtx = promptcache.Bind(runCtx, m.store, req.SessionID, m.config.PromptCacheMode())
@@ -954,15 +968,15 @@ func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn, inten
 					Platform:                  runpkg.PlatformChat,
 					AgentName:                 m.agentName,
 					Messages:                  messages,
-					Engine:                    m.engine,
-					ProviderInstance:          m.provider,
+					Engine:                    runEngine,
+					ProviderInstance:          runProvider,
 					SessionID:                 req.SessionID,
 					CacheRoutingID:            req.CacheRoutingID,
 					Cwd:                       req.WorkingDir,
 					DeferSession:              true,
 					DisableRuntimePersistence: true,
-					Provider:                  strings.TrimSpace(m.providerKey),
-					Model:                     strings.TrimSpace(m.modelName),
+					Provider:                  runProviderKey,
+					Model:                     runModel,
 					Tools:                     m.toolsStr,
 					MCP:                       m.mcpStr,
 					SystemMessage:             m.config.Chat.Instructions,
@@ -977,6 +991,7 @@ func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn, inten
 					ServiceTier:               serviceTier,
 					ServiceTierSet:            serviceTierSet,
 					OnAssistantSnapshot:       assistantSnapshotCB,
+					OnRuntimeSwitch:           runtimeSwitchCB,
 					OnResponseCompleted:       responseCompletedCB,
 					OnTurnCompleted:           turnCompletedCB,
 					OnCompaction:              compactionCB,
@@ -994,7 +1009,8 @@ func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn, inten
 				return
 			}
 
-			stream, err := m.engine.Stream(runCtx, req)
+			defer runEngine.SetRuntimeSwitchCallback(nil)
+			stream, err := runEngine.Stream(runCtx, req)
 			if err != nil {
 				streamAdapter.EmitErrorAndClose(err)
 				return

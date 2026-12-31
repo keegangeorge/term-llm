@@ -124,7 +124,7 @@ func (e *Engine) admitCodeCellFor(ctx context.Context, parent string, send cores
 		c.eventSend = send
 		c.send = corestream.NewRoutedSender(c.currentSender)
 	}
-	registered, generations := e.tools.codeModeExecutionSnapshot()
+	registered, generations := e.tools.ExecutionBindingSnapshot()
 	clients, err := captureCodeModeClients(ctx, registered)
 	if err != nil {
 		return nil, err
@@ -251,13 +251,13 @@ func (c *nestedCell) identity(ctx context.Context, name string) (nestedIdentity,
 	if bit != 0 && c.recallExpired() {
 		return nestedIdentity{}, c.recallDenied()
 	}
-	if identity, handled, err := c.clients.identity(name, c.engine.tools.executionSnapshot()); handled {
+	if identity, handled, err := c.clients.identity(name, c.engine.tools.ExecutionSnapshot()); handled {
 		return identity, err
 	}
 	if !c.engine.IsToolAllowed(name) {
 		return nestedIdentity{}, &codemode.Error{Code: "permission_denied", Message: "tool outside admitted capability ceiling: " + name}
 	}
-	tool, generation, ok := c.engine.tools.codeModeExecutionBinding(name)
+	tool, generation, ok := c.engine.tools.ExecutionBinding(name)
 	if !ok || !c.engine.codeModeExposure(name, tool).Allowed {
 		return nestedIdentity{}, &codemode.Error{Code: "permission_denied", Message: "tool removed or direct-only: " + name}
 	}

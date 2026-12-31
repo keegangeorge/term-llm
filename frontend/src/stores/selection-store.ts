@@ -1,5 +1,5 @@
 import type { ComponentType, RefObject } from 'preact';
-import { batch, computed, signal } from '@preact/signals';
+import { batch, computed, effect, signal } from '@preact/signals';
 import { APIError } from '../api/client';
 import type {
   ApprovalMode,
@@ -10,7 +10,11 @@ import type {
   Message,
   Session,
 } from '../domain/types';
-import { olderTranscriptAnchors, transcriptMutationHeadID } from '../domain/transcript';
+import {
+  olderTranscriptAnchors,
+  refreshModelSwitches,
+  transcriptMutationHeadID,
+} from '../domain/transcript';
 import { planSummary } from '../domain/plan';
 import { diffScopeForOwner } from '../domain/diff-scope';
 import { updateSessionRoute } from '../platform/routing';
@@ -107,6 +111,7 @@ export class SelectionStore {
   private jumpRequest: AbortController | undefined;
   private jumpEdgeRequest: AbortController | undefined;
   private headerDeadline: ReturnType<typeof setTimeout> | undefined;
+  private readonly disposeJumpSwitchUpdates: () => void;
 
   constructor(
     private readonly services: AppStoreServices,
@@ -123,9 +128,17 @@ export class SelectionStore {
     private readonly goals: GoalStore,
     private readonly widgets: WidgetStore,
     private readonly reconcileActivity: () => Promise<void>,
-  ) {}
+  ) {
+    this.disposeJumpSwitchUpdates = effect(() => {
+      const jump = this.transcriptJump.value;
+      if (!jump || jump.sessionId !== this.sessionsStore.activeSessionId.value) return;
+      const messages = refreshModelSwitches(jump.messages, this.runEngine.visibleMessages.value);
+      if (messages !== jump.messages) this.transcriptJump.value = { ...jump, messages };
+    });
+  }
 
   dispose(): void {
+    this.disposeJumpSwitchUpdates();
     ++this.epoch;
     this.cancelHistoryRequest();
     this.clearTranscriptJump();
@@ -169,7 +182,12 @@ export class SelectionStore {
   }
 
   updateTranscriptJump(window: TranscriptJumpWindow): void {
-    this.transcriptJump.value = window;
+    const current = this.transcriptJump.peek();
+    const messages =
+      current?.sessionId === window.sessionId && current.targetId === window.targetId
+        ? refreshModelSwitches(window.messages, current.messages)
+        : window.messages;
+    this.transcriptJump.value = messages === window.messages ? window : { ...window, messages };
   }
 
   clearTranscriptJump(scrollToTail = false): void {

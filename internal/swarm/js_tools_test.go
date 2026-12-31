@@ -38,10 +38,10 @@ func TestJSToolSharesStateAcrossMembers(t *testing.T) {
 	var tools []core.Tool
 	for _, member := range plan.Members {
 		selected := env.toolsFor(member, plan.Tools)
-		if len(selected) != 1 || selected[0].Spec().Name != "bump" {
-			t.Fatalf("tools for %s = %v, want just bump", member.ID, selected)
+		if len(selected) != 3 || selected[2].Spec().Name != "bump" {
+			t.Fatalf("tools for %s = %v, want the board and bump", member.ID, selected)
 		}
-		tools = append(tools, selected[0])
+		tools = append(tools, selected[2])
 	}
 
 	type increment struct {

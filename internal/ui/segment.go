@@ -105,7 +105,9 @@ type Segment struct {
 
 	// Child lifecycle metadata is separate from the spawn tool call status.
 	SubagentID              string
+	SubagentGeneration      int64
 	SubagentStatus          string
+	SubagentHandover        string
 	SubagentLabel           string         // Assignment from spawn arguments; untrusted plain text
 	SubagentHandle          string         // Compact parent-scoped address; used only to match references
 	LifecycleTargetInfo     string         // Lifecycle targets named by known labels

@@ -101,3 +101,37 @@ func TestCompletedSubagentRetainsAudioReferenceAndFingerprint(t *testing.T) {
 		t.Fatal("caption did not invalidate completed-run projection")
 	}
 }
+
+func TestBuildHandoverRespectsReceiptAndGeneration(t *testing.T) {
+	swap := func(model, status string) core.Message {
+		return core.ModelSwapEventMessage(core.ModelSwapMarker{Strategy: "refusal", Status: status, FromProvider: "p", FromModel: "original", ToProvider: "p", ToModel: model})
+	}
+	var messages []session.Message
+	for i, msg := range []core.Message{
+		core.UserText("start"), swap("middle", core.ModelSwapSucceeded), swap("answer", core.ModelSwapSucceeded), swap("failed", core.ModelSwapFailed),
+		core.UserText("continue"), swap("future", core.ModelSwapSucceeded),
+	} {
+		messages = append(messages, *session.NewMessage("child", msg, i))
+	}
+	if got := Build(nil, nil, tools.SpawnAgentResult{RunGeneration: 2}, nil, messages[:5]).Handover; got != "" {
+		t.Fatalf("clean continuation inherited earlier handover %q", got)
+	}
+	for _, tc := range []struct {
+		name       string
+		generation int64
+		receipt    *tools.ModelHandover
+		want       string
+	}{
+		{"legacy latest", 0, nil, "refused → p:future"},
+		{"original generation", 1, nil, "refused → p:answer"},
+		{"continuation", 2, nil, "refused → p:future"},
+		{"explicit receipt", 1, &tools.ModelHandover{ToModel: "receipt"}, "refused → receipt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed := tools.SpawnAgentResult{SessionID: "child", RunGeneration: tc.generation, ModelHandover: tc.receipt}
+			if got := Build(nil, nil, parsed, nil, messages).Handover; got != tc.want {
+				t.Fatalf("handover = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

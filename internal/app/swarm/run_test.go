@@ -51,7 +51,6 @@ func TestRunPreflightsEveryAgentBeforeDispatch(t *testing.T) {
     {agent: 'swarm-test-worker', prompt: 'markdown*24,'},
     {agent: 'swarm-test-missing', prompt: 'markdown*24,'},
   ],
-  tools: [],
 };`), 0o600))
 
 	var out bytes.Buffer

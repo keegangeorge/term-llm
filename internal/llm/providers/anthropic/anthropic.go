@@ -484,7 +484,17 @@ func (p *AnthropicProvider) runMessagesStream(ctx context.Context, send stream.S
 		}
 	}
 	if state.terminationReason == anthropicStopRefusal {
-		return &core.RefusalError{Provider: "Claude", Category: state.stopDetails.Category, Explanation: state.stopDetails.Explanation}
+		refusalType := ""
+		if strings.EqualFold(strings.TrimSpace(state.stopDetails.Category), core.RefusalTypeCyber) {
+			refusalType = core.RefusalTypeCyber
+		}
+		return &core.RefusalError{
+			Provider:    "Claude",
+			Type:        refusalType,
+			Code:        anthropicStopRefusal,
+			Category:    state.stopDetails.Category,
+			Explanation: state.stopDetails.Explanation,
+		}
 	}
 	if err := send.Send(core.Event{Type: core.EventDone, TerminationReason: state.terminationReason}); err != nil {
 		return err

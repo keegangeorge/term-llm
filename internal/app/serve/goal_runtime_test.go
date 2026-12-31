@@ -430,3 +430,47 @@ func goalTestConfig() *config.Config {
 		},
 	}
 }
+
+func TestActiveGoalRetainsRefusalHandover(t *testing.T) {
+	for _, name := range []string{"continuation", "budget wrap-up", "turn limit"} {
+		t.Run(name, func(t *testing.T) {
+			store := sessiontest.Open(t, ":memory:")
+			source := mockprovider.NewMockProvider("mock").AddError(&core.RefusalError{Type: core.RefusalTypePolicy})
+			target := mockprovider.NewMockProvider("target").WithCapabilities(core.Capabilities{ToolCalls: true, SupportsToolChoice: true})
+			budget, maxTurns := 0, 2
+			switch name {
+			case "budget wrap-up":
+				budget = 10
+				target.AddTurn(mockprovider.MockTurn{Text: "spent", Usage: core.Usage{InputTokens: 15}}).AddTextResponse("wrap up")
+			case "turn limit":
+				target.AddToolCall("g1", tools.GetGoalToolName, map[string]any{}).AddToolCall("g2", tools.GetGoalToolName, map[string]any{})
+			default:
+				target.AddTextResponse("working")
+			}
+			if budget == 0 {
+				target.AddToolCall("complete", tools.UpdateGoalToolName, map[string]any{"status": "complete", "reason": "done", "evidence": "tests passed"}).AddTextResponse("done")
+			}
+			createGoalTestSession(t, store, "goal-switch", session.NewGoal("finish task", budget, time.Now()))
+			runner := newCmdRunner(goalTestConfig(), cmdRunnerOptions{Store: store})
+			_, err := runner.Run(t.Context(), runpkg.Request{
+				Platform: runpkg.PlatformConsole, SessionID: "goal-switch", Messages: []core.Message{core.UserText("continue")},
+				ProviderInstance: source, Persist: true, MaxTurns: maxTurns, MaxTurnsSet: true,
+				OnEngineReady: func(e *engine.Engine) {
+					e.SetRefusalHandover(func(context.Context, string, string, *core.RefusalError) (*engine.RefusalHandoverTarget, error) {
+						return &engine.RefusalHandoverTarget{Provider: target, ProviderKey: "target", Model: "target-model", ReasoningEffort: "high"}, nil
+					})
+				},
+			}, eventSinkFunc(nil))
+			must.NoErr(t, err)
+			calls := target.RecordedRequests()
+			if len(calls) < 2 {
+				t.Fatalf("goal requests = %d", len(calls))
+			}
+			for i, c := range calls {
+				if c.Model != "target-model" || c.ReasoningEffort != "high" || !c.RefusalHandoverUsed {
+					t.Errorf("request %d: model=%s effort=%s used=%v", i, c.Model, c.ReasoningEffort, c.RefusalHandoverUsed)
+				}
+			}
+		})
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/subagentview"
+	"github.com/term-llm/term-llm/internal/tools"
 	"github.com/term-llm/term-llm/internal/ui"
 )
 
@@ -476,5 +477,37 @@ func TestHistoricalSpawnSegmentCarriesLifecycleAlongsideToolError(t *testing.T) 
 		if seg.SubagentID != "child" || seg.SubagentStatus != tc.status || seg.ToolStatus != tc.want {
 			t.Fatalf("status %q/error %q => %+v", tc.status, tc.err, seg)
 		}
+	}
+}
+
+func TestRenderModelSwapMarkerRefusalMatchesEventMessage(t *testing.T) {
+	marker := core.ModelSwapMarker{
+		FromProvider: "chatgpt",
+		FromModel:    "gpt-6.2-sol-medium",
+		ToProvider:   "claude-bin",
+		ToModel:      "opus-max",
+		Strategy:     "refusal",
+		Status:       core.ModelSwapSucceeded,
+		Refusal:      &core.RefusalDetails{Type: core.RefusalTypeCyber, Code: "cyber_policy", Message: "This content was flagged for possible cybersecurity risk."},
+	}
+	renderer := NewMessageBlockRenderer(100, ui.RenderMarkdown, false)
+	live := RenderModelSwapMarker(marker, renderer.theme)
+	reloaded := renderer.Render(session.NewMessage("s1", core.ModelSwapEventMessage(marker), 0)).Rendered
+	if reloaded != live+"\n\n" {
+		t.Fatalf("live vs reloaded mismatch:\nlive:     %q\nreloaded: %q", live+"\n\n", reloaded)
+	}
+	plain := ui.StripANSI(live)
+	want := core.FormatModelSwapMarker(marker)
+	if plain != want {
+		t.Fatalf("plain = %q, want %q", plain, want)
+	}
+}
+
+func TestHistorySpawnAgentRefusalHandover(t *testing.T) {
+	marker := core.ModelSwapMarker{Strategy: "refusal", Status: core.ModelSwapSucceeded, ToProvider: "target", ToModel: "answer", Refusal: &core.RefusalDetails{Type: "policy", Message: "private"}}
+	run := subagentview.Build(nil, nil, tools.SpawnAgentResult{AgentID: "child", Status: "completed"}, &session.Session{ID: "child"}, []session.Message{*session.NewMessage("child", core.ModelSwapEventMessage(marker), 1)})
+	seg := completedSubagentSegment(nil, run)
+	if got := ui.StripANSI(ui.RenderToolSegment(&seg, -1, 120, false)); !strings.Contains(got, "refused (policy) → target:answer") || strings.Contains(got, "private") {
+		t.Fatalf("reloaded child: %s", got)
 	}
 }

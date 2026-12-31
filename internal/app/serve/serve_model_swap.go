@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,7 +16,6 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/session"
-	transcriptstore "github.com/term-llm/term-llm/internal/session/transcript"
 )
 
 type responseRuntimeSettings struct {
@@ -35,6 +35,7 @@ type responseModelSwapPlan struct {
 	previousProvider       string
 	previousModel          string
 	previousEffort         string
+	record                 *modelswap.Switch
 }
 
 type responseModelSwapExecution struct {
@@ -153,7 +154,7 @@ func (p responseModelSwapPlan) previousLabel() string {
 func (p responseModelSwapPlan) targetLabel(candidate *serveRuntime) string {
 	model := strings.TrimSpace(p.requestedModel)
 	if model == "" && candidate != nil {
-		model = strings.TrimSpace(candidate.defaultModel)
+		model = strings.TrimSpace(candidate.selection().Model)
 	}
 	return modelswap.Label(p.requestedProvider, model)
 }
@@ -247,10 +248,12 @@ func (s *serveServer) beginResponseModelSwap(ctx context.Context, sessionID stri
 			previousHistory = core.FilterConversationMessages(copyLLMMessageSlice(hist))
 		}
 	}
+	plan.previousModel = cmp.Or(plan.previousModel, strings.TrimSpace(previous.selection().Model))
 	// Keep transcript-only events in the candidate's durable history. The
 	// engine filters them at the provider boundary; filtering here would erase
 	// earlier model-swap markers when the candidate persists its snapshot.
 	seedRuntimeHistory(candidate, restoreHistory, durable)
+	plan.record = modelswap.NewSwitch(sessionID, modelSwapMarker(plan, candidate, core.ModelSwapStarted, ""))
 	return &responseModelSwapExecution{
 		plan:            plan,
 		candidate:       candidate,
@@ -310,18 +313,50 @@ func (exec *responseModelSwapExecution) markRolledBack() {
 	}
 }
 
-// Commit storage before releasing the previous runtime. A failed write must
-// not leave a new runtime running against the previous model's durable row.
+// commitModelSwap puts the switch into effect: one transaction saves the
+// session's new model, the marker's outcome and any handover briefing. Only then
+// is the previous runtime released. If it fails, the previous model keeps the
+// conversation as it was.
 func (s *serveServer) commitModelSwap(ctx context.Context, sessionID string, exec *responseModelSwapExecution, strategy string) error {
-	candidate, plan := exec.candidate, exec.plan
-	if err := s.syncPersistedSessionRuntime(ctx, sessionID, candidate, effectiveTargetModel(plan, candidate), plan.requestedEffort, plan.requestedReasoningMode, true, "", false); err != nil {
+	candidate, plan, sw := exec.candidate, exec.plan, exec.plan.record
+	if sw.Committed() {
+		// A nested refusal already committed both switches before dispatch.
+		showModelSwitch(ctx, candidate, sw.Marker(), sw.Event(""))
+		exec.markCommitted()
+		return nil
+	}
+	model, effort := sw.Final(effectiveTargetModel(plan, candidate), plan.requestedEffort)
+	if candidate.handover.Load() != nil {
+		plan.requestedReasoningMode = ""
+	}
+	sw.Resolve(core.ModelSwapSucceeded, strategy)
+	applied, pending := false, sw.ContextPending()
+	saveCtx := modelswap.WithSave(ctx, func(sess *session.Session, withEstimate bool) (err error) {
+		if pending && (!candidate.historyPersisted || sw.OutputLost()) {
+			return errors.New("output is not stored")
+		}
+		applied, err = s.saveModelSwitch(ctx, sessionID, sw, sess, withEstimate)
+		return err
+	})
+	if err := s.syncPersistedSessionRuntime(saveCtx, sessionID, candidate, model, effort, plan.requestedReasoningMode, true, "", false); err != nil {
 		exec.markRolledBack()
-		s.restoreModelSwapRollback(ctx, sessionID, exec, candidate, "failed", strategy)
+		s.restoreModelSwapRollback(ctx, sessionID, exec, candidate, core.ModelSwapFailed, strategy)
 		return fmt.Errorf("%w: commit model switch: %w", errServeSessionPersistence, err)
 	}
+	sw.EndPendingContext()
+	showModelSwitch(ctx, candidate, sw.Marker(), sw.Event(""))
 	exec.markCommitted()
 	candidate.mu.Lock()
 	defer candidate.mu.Unlock()
+	// A stop that arrives now must not leave the new runtime without its history.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if applied && pending {
+		responseRunFromContext(ctx).invalidateDurableBoundary()
+		candidate.refreshSessionMetaAfterSnapshot(ctx, sessionID, nil)
+		candidate.history, candidate.historyPersisted = nil, false
+		candidate.restorePersistedHistory(ctx, candidate.sessionMeta)
+	}
 	candidate.swapCandidate.Store(false)
 	candidate.persistProviderState(ctx, sessionID)
 	return nil
@@ -332,52 +367,37 @@ func (rt *serveRuntime) syncSessionMetadata(ctx context.Context, store session.S
 	if rt.swapCandidate.Load() && rt.engine != nil {
 		if total, count, window := rt.engine.ContextEstimateSnapshot(); total > 0 {
 			meta.LastTotalTokens, meta.LastMessageCount, meta.LastContextWindow = total, count, window
-			return store.UpdateWithContextEstimate(ctx, meta)
+			return modelswap.SaveSession(ctx, store, meta, true, changed)
 		}
 	}
-	if changed {
-		return store.Update(ctx, meta)
-	}
-	return nil
+	return modelswap.SaveSession(ctx, store, meta, false, changed)
 }
 
 func isModelSwapFallbackEligible(err error) bool {
 	return !errors.Is(err, errServeSessionBusy) && modelswap.FallbackEligible(err)
 }
 
-func modelSwapProgressPayload(stage, message string, plan responseModelSwapPlan, candidate *serveRuntime) map[string]any {
-	return map[string]any{
-		"stage":             stage,
-		"message":           message,
-		"previous_provider": plan.previousProvider,
-		"previous_model":    plan.previousModel,
-		"previous_effort":   plan.previousEffort,
-		"target_provider":   plan.requestedProvider,
-		"target_model":      effectiveTargetModel(plan, candidate),
-		"target_effort":     plan.requestedEffort,
-	}
-}
-
 func effectiveTargetModel(plan responseModelSwapPlan, candidate *serveRuntime) string {
 	model := strings.TrimSpace(plan.requestedModel)
 	if model == "" && candidate != nil {
-		model = strings.TrimSpace(candidate.defaultModel)
+		model = strings.TrimSpace(candidate.selection().Model)
 	}
 	return model
 }
 
-func (s *serveServer) runModelSwapHandover(ctx context.Context, exec *responseModelSwapExecution) (*engine.HandoverResult, error) {
+// runModelSwapHandover asks the previous model for a briefing. The marker tells
+// so first, as that can take a while.
+func (s *serveServer) runModelSwapHandover(ctx context.Context, sessionID string, exec *responseModelSwapExecution) (*engine.HandoverResult, error) {
 	if exec == nil || exec.candidate == nil {
 		return nil, fmt.Errorf("model swap execution is not initialized")
 	}
+	exec.plan.record.Resolve(core.ModelSwapStarted, "handover")
+	s.reportModelSwitch(ctx, sessionID, exec.plan.record, exec.candidate)
 	messages := core.FilterConversationMessages(copyLLMMessageSlice(exec.previousHistory))
 	if len(messages) == 0 {
 		return nil, fmt.Errorf("no messages to hand over")
 	}
-	previousModel := strings.TrimSpace(exec.plan.previousModel)
-	if previousModel == "" && exec.previous != nil {
-		previousModel = strings.TrimSpace(exec.previous.defaultModel)
-	}
+	previousModel := exec.plan.previousModel
 	targetModel := effectiveTargetModel(exec.plan, exec.candidate)
 	sourceLabel := modelswap.Label(exec.plan.previousProvider, previousModel)
 	targetLabel := modelswap.Label(exec.plan.requestedProvider, targetModel)
@@ -391,10 +411,14 @@ func (s *serveServer) runModelSwapHandover(ctx context.Context, exec *responseMo
 		helper = rt
 		defer helper.Close()
 	}
-	if helper == nil || helper.provider == nil {
+	if helper == nil || helper.selection().Provider == nil {
 		return nil, fmt.Errorf("previous provider is unavailable for handover")
 	}
-	return llm.Handover(ctx, helper.provider, previousModel, runtimeSystemPrompt(exec.previous), runtimeSystemPrompt(exec.candidate), messages, sourceLabel, targetLabel, helperCompactionConfig(helper, previousModel), engine.HandoverOptions{AllowProviderFork: true})
+	result, err := llm.Handover(ctx, helper.selection().Provider, previousModel, runtimeSystemPrompt(exec.previous), runtimeSystemPrompt(exec.candidate), messages, sourceLabel, targetLabel, helperCompactionConfig(helper, previousModel), engine.HandoverOptions{AllowProviderFork: true})
+	if result != nil {
+		s.recordModelSwapHandoverUsage(ctx, sessionID, exec, result.Usage)
+	}
+	return result, err
 }
 
 func runtimeSystemPrompt(rt *serveRuntime) string {
@@ -406,8 +430,8 @@ func runtimeSystemPrompt(rt *serveRuntime) string {
 	return rt.systemPrompt
 }
 
-func modelSwapMarkerMessage(plan responseModelSwapPlan, candidate *serveRuntime, status, strategy string) core.Message {
-	marker := core.ModelSwapMarker{
+func modelSwapMarker(plan responseModelSwapPlan, candidate *serveRuntime, status, strategy string) core.ModelSwapMarker {
+	return core.ModelSwapMarker{
 		FromProvider: plan.previousProvider,
 		FromModel:    plan.previousModel,
 		FromEffort:   plan.previousEffort,
@@ -417,7 +441,6 @@ func modelSwapMarkerMessage(plan responseModelSwapPlan, candidate *serveRuntime,
 		Strategy:     strategy,
 		Status:       status,
 	}
-	return core.ModelSwapEventMessage(marker)
 }
 
 func setRuntimeHistoryPreserveEngine(rt *serveRuntime, history []core.Message) {
@@ -430,48 +453,13 @@ func setRuntimeHistoryPreserveEngine(rt *serveRuntime, history []core.Message) {
 	rt.mu.Unlock()
 }
 
-func (s *serveServer) persistModelSwapMarker(ctx context.Context, sessionID string, plan responseModelSwapPlan, candidate *serveRuntime, status, strategy string) {
-	if sessionID == "" || !plan.enabled {
-		return
-	}
-	msg := tagResponseRunMessage(ctx, modelSwapMarkerMessage(plan, candidate, status, strategy), -1)
-	if candidate != nil {
-		candidate.mu.Lock()
-		defer candidate.mu.Unlock()
-		if candidate.store == nil {
-			candidate.store = s.store
-		}
-		if candidate.store != nil && s.writeModelSwapMarkerLocked(ctx, sessionID, candidate, msg) {
-			return
-		}
-		// Without the stored active context, persist the in-memory history. The
-		// store reads the compaction boundary in the write transaction and keeps
-		// any archive.
-		updatedHistory := modelswap.InsertMarker(candidate.history, msg)
-		candidate.history = updatedHistory
-		candidate.historyPersisted = false
-		if candidate.store != nil {
-			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer cancel()
-			candidate.historyPersisted = candidate.persistSnapshot(persistCtx, sessionID, updatedHistory)
-		}
-		return
-	}
-	if s.store != nil {
-		sm := session.NewMessage(sessionID, msg, -1)
-		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		_, _ = runResponseRunPersistence(ctx, []core.Message{msg}, func(fence session.ResponseRunFence) (int64, error) {
-			return transcriptstore.AddMessageWithTranscriptRev(session.WithResponseRunFence(dbCtx, fence), s.store, sessionID, sm)
-		})
-	}
-}
-
 func (s *serveServer) restoreModelSwapRollback(ctx context.Context, sessionID string, exec *responseModelSwapExecution, candidate *serveRuntime, status, strategy string) {
 	if exec == nil || !exec.plan.enabled {
 		return
 	}
-	msg := tagResponseRunMessage(ctx, modelSwapMarkerMessage(exec.plan, candidate, status, strategy), -1)
+	sw := exec.plan.record
+	addMarker := sw.Opened() && !sw.Recorded()
+	s.settleModelSwitch(ctx, sessionID, sw, candidate, status, strategy)
 	// Roll back provider selection, not the conversation. The candidate may
 	// have already committed the trigger input and many tool rounds. Replacing
 	// them with restoreHistory would erase those durable rows and their IDs.
@@ -479,34 +467,39 @@ func (s *serveServer) restoreModelSwapRollback(ctx context.Context, sessionID st
 		setRuntimeHistoryPreserveEngine(exec.previous, nil)
 		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		_, _ = runResponseRunPersistence(ctx, []core.Message{msg}, func(fence session.ResponseRunFence) (int64, error) {
-			return transcriptstore.AddMessageWithTranscriptRev(session.WithResponseRunFence(dbCtx, fence), s.store, sessionID, session.NewMessage(sessionID, msg, -1))
-		})
 		if exec.previous != nil {
 			s.syncPersistedSessionRuntime(dbCtx, sessionID, exec.previous, exec.plan.previousModel, exec.plan.previousEffort, "", false, "", false)
 		}
 		return
 	}
-	// Without storage, retain whatever the candidate produced in memory.
+	// Without storage, retain whatever the candidate produced in memory on the
+	// conversation; after a handover it only knows the briefing.
 	restoredHistory := copyLLMMessageSlice(exec.restoreHistory)
-	if candidate != nil {
+	if sw.ContextPending() {
+		restoredHistory, addMarker = append(restoredHistory, sw.Input()...), true
+	} else if candidate != nil {
 		if history := candidate.snapshotHistory(); len(history) > 0 {
 			restoredHistory = history
 		}
 	}
-	setRuntimeHistoryPreserveEngine(exec.previous, append(restoredHistory, msg))
+	if addMarker {
+		restoredHistory = append(restoredHistory, sw.Message(""))
+	}
+	setRuntimeHistoryPreserveEngine(exec.previous, restoredHistory)
 }
 
 // settleStoppedModelSwap resolves a swap whose target turn was cancelled or
 // timed out. A stop ends the turn, not the switch: a target that began
 // answering has accepted the carried-over context and keeps the session.
-func (s *serveServer) settleStoppedModelSwap(ctx context.Context, sessionID string, exec *responseModelSwapExecution, candidate *serveRuntime, responded bool, strategy string) {
+func (s *serveServer) settleStoppedModelSwap(ctx context.Context, sessionID string, exec *responseModelSwapExecution, candidate *serveRuntime, responded bool, status, strategy string) {
 	// A run that lost its lease no longer owns the session's runtime identity.
+	responded = responded || candidate != nil && candidate.handover.Load() != nil
 	if run := responseRunFromContext(ctx); responded && run != nil && run.validateLifecycle != nil && run.validateLifecycle() != nil {
 		responded = false
 	}
 	if !responded {
 		exec.markRolledBack()
+		s.settleModelSwitch(ctx, sessionID, exec.plan.record, candidate, status, strategy)
 		// The candidate may have committed input; reload it when resuming.
 		if exec.previous != nil && exec.previous.store != nil {
 			setRuntimeHistoryPreserveEngine(exec.previous, nil)
@@ -515,44 +508,16 @@ func (s *serveServer) settleStoppedModelSwap(ctx context.Context, sessionID stri
 	}
 	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := s.commitModelSwap(dbCtx, sessionID, exec, strategy); err != nil || s.store == nil || sessionID == "" {
-		return
-	}
-	candidate.mu.Lock()
-	defer candidate.mu.Unlock()
-	if candidate.store == nil {
-		candidate.store = s.store
-	}
-	// Put the marker where a completed swap does, before the target's output.
-	// No in-memory fallback: persistSnapshot would mark the session active again.
-	s.writeModelSwapMarkerLocked(ctx, sessionID, candidate, tagResponseRunMessage(ctx, modelSwapMarkerMessage(exec.plan, candidate, "succeeded", strategy), -1))
+	_ = s.commitModelSwap(dbCtx, sessionID, exec, strategy) // it rolled back and recorded the failure
 }
 
-// writeModelSwapMarkerLocked records msg after the trigger in the stored
-// active context and in candidate's history. It rewrites stored rows, never
-// provider messages, so every row keeps the fields a round trip would drop.
-// It runs under candidate.mu and reports whether the marker was stored.
-func (s *serveServer) writeModelSwapMarkerLocked(ctx context.Context, sessionID string, candidate *serveRuntime, msg core.Message) bool {
-	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	rows, err := modelswap.MarkerRows(dbCtx, candidate.store, sessionID, *session.NewMessage(sessionID, msg, -1))
-	if err == nil {
-		_, err = runResponseRunPersistence(ctx, []core.Message{msg}, func(fence session.ResponseRunFence) (int64, error) {
-			return transcriptstore.WriteTranscriptWithRev(session.WithResponseRunFence(dbCtx, fence), candidate.store, sessionID, rows, false)
-		})
-	}
-	if err != nil {
-		log.Printf("[serve] persist model swap marker for %s: %v", sessionID, err)
-		return false
-	}
-	responseRunFromContext(ctx).invalidateDurableBoundary() // rewritten rows have new IDs
-	candidate.refreshSessionMetaAfterSnapshot(dbCtx, sessionID, nil)
-	if candidate.historyPersisted {
-		candidate.history = modelswap.InsertMarker(candidate.history, msg)
-	} else {
-		candidate.history = nil // reload the stored transcript, marker included
-	}
-	return true
+// beginHandover puts candidate on the briefing and returns the input for it. The
+// session's usage carries over with the conversation.
+func (exec *responseModelSwapExecution) beginHandover(candidate *serveRuntime, handover *engine.HandoverResult) []core.Message {
+	seed, input := exec.plan.record.BeginHandover(handover.NewMessages, exec.restoreHistory)
+	seedRuntimeHistory(candidate, seed, candidate.store != nil)
+	addRuntimeUsage(candidate, handover.Usage)
+	return input
 }
 
 func addRuntimeUsage(rt *serveRuntime, usage core.Usage) {
@@ -573,10 +538,7 @@ func (s *serveServer) recordModelSwapHandoverUsage(ctx context.Context, sessionI
 	// helper finishes. The candidate receives the same cumulative usage after
 	// its retry history is seeded; only one of the two runtimes survives.
 	addRuntimeUsage(exec.previous, usage)
-	model := strings.TrimSpace(exec.plan.previousModel)
-	if model == "" && exec.previous != nil {
-		model = exec.previous.defaultModel
-	}
+	model := exec.plan.previousModel
 	if exec.previous != nil {
 		exec.previous.recordHelperStats("handover", model, usage)
 	}
@@ -612,8 +574,14 @@ func (s *serveServer) executeResponseRunModelSwap(runCtx context.Context, runtim
 	if exec == nil || !exec.plan.enabled {
 		return
 	}
+	runCtx = modelswap.WithSwitch(runCtx, exec.plan.record)
 	appendProgress := func(stage, message string) {
-		_ = run.appendEvent("response.model_swap.progress", modelSwapProgressPayload(stage, message, exec.plan, runtime))
+		marker := modelSwapMarker(exec.plan, runtime, "", "")
+		marker.ToModel, marker.ToEffort = exec.plan.record.Final(marker.ToModel, marker.ToEffort)
+		if stage == "complete" {
+			marker.ToProvider = runtimeProviderKey(runtime)
+		}
+		_ = run.appendEvent("response.model_swap.progress", modelswap.ProgressPayload(stage, message, marker))
 	}
 	continuationID := func() string {
 		owner := runtime
@@ -658,11 +626,15 @@ func (s *serveServer) executeResponseRunModelSwap(runCtx context.Context, runtim
 	// finishStopped ends a turn stopped by timeout or cancellation; the switch
 	// itself survives only if the target had begun answering.
 	finishStopped := func(err error, responded bool, strategy string) bool {
-		timedOut := responseRunTimedOut(runCtx)
-		if !timedOut && !modelswap.Stopped(err) {
+		timedOut, stopped := responseRunTimedOut(runCtx), run.stopRequested()
+		if !timedOut && !stopped && !modelswap.Stopped(err) {
 			return false
 		}
-		s.settleStoppedModelSwap(runCtx, sessionID, exec, runtime, responded, strategy)
+		status := core.ModelSwapFailed
+		if stopped && !timedOut {
+			status = core.ModelSwapCancelled
+		}
+		s.settleStoppedModelSwap(runCtx, sessionID, exec, runtime, responded, status, strategy)
 		if timedOut {
 			failRun("timeout_error", errors.New(responseRunTimeoutMessage(s.responseTimeout())))
 			return true
@@ -670,7 +642,9 @@ func (s *serveServer) executeResponseRunModelSwap(runCtx context.Context, runtim
 		cancelled, _ := run.finishCancelled(map[string]any{
 			"response": exec.terminalResponse(continuationID(), model, created, "cancelled"),
 		})
-		if cancelled && options.uiSession {
+		if !cancelled { // Nobody stopped the turn: the provider or the server gave up.
+			failRun(responseRunErrorType(err), err)
+		} else if options.uiSession {
 			runtime.clearLastUIRunError()
 		}
 		return true
@@ -688,26 +662,24 @@ func (s *serveServer) executeResponseRunModelSwap(runCtx context.Context, runtim
 		if options.resetResponseIDsOnSuccess {
 			s.unregisterSessionResponseIDs(sessionID)
 		}
-		s.persistModelSwapMarker(runCtx, sessionID, exec.plan, runtime, "succeeded", strategy)
-		appendProgress("complete", fmt.Sprintf("Continuing on %s.", exec.plan.targetLabel(runtime)))
+		finalModel, finalEffort := exec.plan.record.Final(model, strings.TrimSpace(exec.plan.requestedEffort))
+		appendProgress("complete", fmt.Sprintf("Continuing on %s.", modelswap.Label(runtimeProviderKey(runtime), finalModel)))
 		completeResponse := map[string]any{
-			"id":            continuationID(),
-			"object":        "response",
-			"created":       created,
-			"model":         model,
-			"provider":      exec.plan.requestedProvider,
-			"status":        "completed",
-			"usage":         usagePayload(result.Usage),
-			"session_usage": usagePayload(result.SessionUsage),
-			"context_usage": result.ContextUsage,
+			"id":               continuationID(),
+			"object":           "response",
+			"created":          created,
+			"model":            finalModel,
+			"provider":         runtimeProviderKey(runtime),
+			"reasoning_effort": finalEffort,
+			"status":           "completed",
+			"usage":            usagePayload(result.Usage),
+			"session_usage":    usagePayload(result.SessionUsage),
+			"context_usage":    result.ContextUsage,
 			// The client tool calls this response stopped on; authoritative even when empty.
 			"pending_client_calls": wire.PendingClientCallsPayload(result.PendingClientCalls()),
 		}
-		if effort := strings.TrimSpace(exec.plan.requestedEffort); effort != "" {
-			completeResponse["reasoning_effort"] = effort
-		}
 		if err := run.complete(map[string]any{"response": completeResponse}, result.Usage, result.SessionUsage); err == nil {
-			s.scheduleAutoTitle(sessionID, runtime.providerKey)
+			s.scheduleAutoTitle(sessionID, runtime.selection().Key)
 		}
 	}
 
@@ -729,8 +701,12 @@ func (s *serveServer) executeResponseRunModelSwap(runCtx context.Context, runtim
 	if finishStopped(err, responded, "naive") {
 		return
 	}
+	if runtime.handover.Load() != nil {
+		failRun(responseRunErrorType(err), errors.Join(err, s.commitModelSwap(runCtx, sessionID, exec, "naive")))
+		return
+	}
 
-	if visible || !exec.plan.fallbackHandover || !isModelSwapFallbackEligible(err) {
+	if visible || !exec.plan.fallbackHandover || !exec.plan.record.Recorded() || !isModelSwapFallbackEligible(err) {
 		exec.markRolledBack()
 		s.restoreModelSwapRollback(runCtx, sessionID, exec, runtime, "failed", "naive")
 		appendProgress("failed", fmt.Sprintf("Model swap failed; restored %s.", exec.plan.previousLabel()))
@@ -739,7 +715,7 @@ func (s *serveServer) executeResponseRunModelSwap(runCtx context.Context, runtim
 	}
 
 	appendProgress("handover_start", fmt.Sprintf("Naive continuation failed; preparing handover from %s…", exec.plan.previousLabel()))
-	handover, handoverErr := s.runModelSwapHandover(runCtx, exec)
+	handover, handoverErr := s.runModelSwapHandover(runCtx, sessionID, exec)
 	if handoverErr != nil && finishStopped(handoverErr, false, "handover") {
 		return
 	}
@@ -751,19 +727,21 @@ func (s *serveServer) executeResponseRunModelSwap(runCtx context.Context, runtim
 		return
 	}
 
-	s.recordModelSwapHandoverUsage(runCtx, sessionID, exec, handover.Usage)
 	appendProgress("handover_done", fmt.Sprintf("Handover ready; retrying on %s…", exec.plan.targetLabel(runtime)))
-	seedRuntimeHistory(runtime, nil, false)
-	fallbackInput := append(copyLLMMessageSlice(handover.NewMessages), inputMessages...)
+	fallbackInput := exec.beginHandover(runtime, handover)
 	streamState = &responseRunStreamState{thought: streamState.thought.Continue()}
 	retryResponded := false
-	result, retryErr := runtime.RunWithEventsAndStart(runCtx, true, true, fallbackInput, llmReq, func() {
+	result, retryErr := runtime.RunWithEventsAndStart(runCtx, true, false, fallbackInput, llmReq, func() {
 		mgr.setActiveRun(sessionID, respID)
 	}, func(ev core.Event) error {
 		retryResponded = retryResponded || modelswap.Responded(ev)
 		return s.appendResponseRunEvent(runtime, run, streamState, ev)
 	})
 	if retryErr != nil && finishStopped(retryErr, retryResponded, "handover") {
+		return
+	}
+	if retryErr != nil && runtime.handover.Load() != nil {
+		failRun(responseRunErrorType(retryErr), errors.Join(retryErr, s.commitModelSwap(runCtx, sessionID, exec, "handover")))
 		return
 	}
 	if retryErr != nil {
@@ -773,11 +751,21 @@ func (s *serveServer) executeResponseRunModelSwap(runCtx context.Context, runtim
 		failRunForError(modelswap.CombinedError(err, retryErr))
 		return
 	}
-	addRuntimeUsage(runtime, handover.Usage)
 	result.Usage.Add(handover.Usage)
-	result.SessionUsage.Add(handover.Usage)
 
 	completeSwap("handover", result)
+}
+
+func (s *serveServer) settleStoppedSynchronousSwap(ctx context.Context, sessionID string, exec *responseModelSwapExecution, runtime *serveRuntime, responded bool, err error, strategy string) bool {
+	if !modelswap.Stopped(err) {
+		return false
+	}
+	status := core.ModelSwapCancelled
+	if errors.Is(err, context.DeadlineExceeded) {
+		status = core.ModelSwapFailed
+	}
+	s.settleStoppedModelSwap(ctx, sessionID, exec, runtime, responded, status, strategy)
+	return true
 }
 
 func (s *serveServer) runResponseWithModelSwapFallback(ctx context.Context, runtime *serveRuntime, stateful bool, replaceHistory bool, inputMessages []core.Message, llmReq core.Request, sessionID string, exec *responseModelSwapExecution) (serveRunResult, string, error) {
@@ -785,58 +773,57 @@ func (s *serveServer) runResponseWithModelSwapFallback(ctx context.Context, runt
 		result, err := runtime.Run(ctx, stateful, replaceHistory, inputMessages, llmReq)
 		return result, "", err
 	}
+	ctx = modelswap.WithSwitch(ctx, exec.plan.record)
 	visible, responded := false, false
 	result, err := runtime.RunWithEvents(ctx, true, false, inputMessages, llmReq, func(ev core.Event) error {
 		visible = visible || modelswap.VisibleOutput(ev)
 		responded = responded || modelswap.Responded(ev)
 		return nil
 	})
-	if err == nil {
-		if err := s.commitModelSwap(ctx, sessionID, exec, "naive"); err != nil {
-			return serveRunResult{}, "", err
-		}
-		s.persistModelSwapMarker(ctx, sessionID, exec.plan, runtime, "succeeded", "naive")
-		return result, "naive", nil
-	}
-	if responded && modelswap.Stopped(err) {
-		s.settleStoppedModelSwap(ctx, sessionID, exec, runtime, true, "naive")
+	if s.settleStoppedSynchronousSwap(ctx, sessionID, exec, runtime, responded, err, "naive") {
 		return serveRunResult{}, "", err
 	}
-	if visible || !exec.plan.fallbackHandover || !isModelSwapFallbackEligible(err) {
+	if err == nil || runtime.handover.Load() != nil {
+		if commitErr := s.commitModelSwap(ctx, sessionID, exec, "naive"); commitErr != nil {
+			return serveRunResult{}, "", commitErr
+		}
+		return result, "naive", err
+	}
+	if visible || !exec.plan.fallbackHandover || !exec.plan.record.Recorded() || !isModelSwapFallbackEligible(err) {
 		exec.markRolledBack()
 		s.restoreModelSwapRollback(ctx, sessionID, exec, runtime, "failed", "naive")
 		return serveRunResult{}, "", err
 	}
 
-	handover, handoverErr := s.runModelSwapHandover(ctx, exec)
+	handover, handoverErr := s.runModelSwapHandover(ctx, sessionID, exec)
+	if s.settleStoppedSynchronousSwap(ctx, sessionID, exec, runtime, false, handoverErr, "handover") {
+		return serveRunResult{}, "", handoverErr
+	}
 	if handoverErr != nil {
 		exec.markRolledBack()
 		s.restoreModelSwapRollback(ctx, sessionID, exec, runtime, "failed", "handover")
 		return serveRunResult{}, "", modelswap.CombinedError(err, handoverErr)
 	}
-	s.recordModelSwapHandoverUsage(ctx, sessionID, exec, handover.Usage)
-	seedRuntimeHistory(runtime, nil, false)
-	fallbackInput := append(copyLLMMessageSlice(handover.NewMessages), inputMessages...)
+	fallbackInput := exec.beginHandover(runtime, handover)
 	retryResponded := false
-	result, retryErr := runtime.RunWithEvents(ctx, true, true, fallbackInput, llmReq, func(ev core.Event) error {
+	result, retryErr := runtime.RunWithEvents(ctx, true, false, fallbackInput, llmReq, func(ev core.Event) error {
 		retryResponded = retryResponded || modelswap.Responded(ev)
 		return nil
 	})
-	if retryErr != nil && retryResponded && modelswap.Stopped(retryErr) {
-		s.settleStoppedModelSwap(ctx, sessionID, exec, runtime, true, "handover")
+	if s.settleStoppedSynchronousSwap(ctx, sessionID, exec, runtime, retryResponded, retryErr, "handover") {
 		return serveRunResult{}, "", modelswap.CombinedError(err, retryErr)
+	}
+	if retryErr != nil && runtime.handover.Load() != nil {
+		return serveRunResult{}, "", errors.Join(retryErr, s.commitModelSwap(ctx, sessionID, exec, "handover"))
 	}
 	if retryErr != nil {
 		exec.markRolledBack()
 		s.restoreModelSwapRollback(ctx, sessionID, exec, runtime, "failed", "handover")
 		return serveRunResult{}, "", modelswap.CombinedError(err, retryErr)
 	}
-	addRuntimeUsage(runtime, handover.Usage)
 	result.Usage.Add(handover.Usage)
-	result.SessionUsage.Add(handover.Usage)
 	if err := s.commitModelSwap(ctx, sessionID, exec, "handover"); err != nil {
 		return serveRunResult{}, "", err
 	}
-	s.persistModelSwapMarker(ctx, sessionID, exec.plan, runtime, "succeeded", "handover")
 	return result, "handover", nil
 }

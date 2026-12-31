@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -520,15 +521,11 @@ func (r *SpawnAgentRunner) runChildInternal(ctx context.Context, request runpkg.
 	if completionErr != nil {
 		r.warn("agent %q on_complete failed: %v", agentName, completionErr)
 	}
-	completedAt := time.Now()
+	providerName, modelName, handover := sink.identity()
 	childResult := runpkg.ChildRunResult{
-		RunID:          request.RunID,
-		ChildSessionID: childSessionID,
-		Output:         output,
-		Provider:       providerName,
-		Model:          modelName,
-		StartedAt:      startedAt,
-		CompletedAt:    completedAt,
+		RunID: request.RunID, ChildSessionID: childSessionID, Output: output,
+		Provider: providerName, Model: modelName, ModelHandover: handover,
+		StartedAt: startedAt, CompletedAt: time.Now(),
 	}
 	status := session.StatusComplete
 	if errors.Is(err, context.Canceled) {
@@ -629,6 +626,7 @@ type spawnRunSink struct {
 	cb       tools.SubagentEventCallback
 	provider string
 	model    string
+	handover *tools.ModelHandover
 	// handle is the host's view of this run. It is assigned once before the
 	// engine starts and read-only thereafter.
 	handle          childRunSession
@@ -686,6 +684,12 @@ func (s *spawnRunSink) Output() string {
 	return s.output.Response()
 }
 
+func (s *spawnRunSink) identity() (string, string, *tools.ModelHandover) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.provider, s.model, s.handover.Clone()
+}
+
 // BeginChildTurn starts a new turn of the same delegated run. The settled
 // turn's accumulated output is dropped so the child's reported output is the
 // final response of the lifecycle turn that produced it, never every turn
@@ -721,8 +725,9 @@ func (s *spawnRunSink) CompactionUsage(result *engine.CompactionResult) {
 	if s == nil || s.cb == nil || result == nil || result.Usage.BillableCountersZero() {
 		return
 	}
+	provider, _, _ := s.identity()
 	u := result.Usage
-	s.cb(s.callID, tools.SubagentEvent{Type: tools.SubagentEventUsage, Model: result.Model, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CachedInputTokens: u.CachedInputTokens, CacheWriteTokens: u.CacheWriteTokens, Billing: u.Billing, Timestamp: time.Now()})
+	s.cb(s.callID, tools.SubagentEvent{Type: tools.SubagentEventUsage, Provider: provider, Model: result.Model, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CachedInputTokens: u.CachedInputTokens, CacheWriteTokens: u.CacheWriteTokens, Billing: u.Billing, Timestamp: time.Now()})
 }
 
 // AskUser routes a delegated run's question to the host. A child that asks is
@@ -759,12 +764,15 @@ func (s *spawnRunSink) Event(event core.Event) {
 	s.output.Event(event)
 	var pending []tools.SubagentEvent
 	switch event.Type {
-	case core.EventTextDelta:
-		s.usageCommitted = false
-	case core.EventReasoningDelta:
+	case core.EventTextDelta, core.EventReasoningDelta:
 		s.usageCommitted = false
 	case core.EventModelSwitch:
-		s.model = event.Model
+		marker := event.ModelSwapMarker(s.provider)
+		marker.FromModel = cmp.Or(marker.FromModel, s.model)
+		s.provider, s.model = cmp.Or(marker.ToProvider, s.provider), cmp.Or(marker.ToModel, s.model)
+		if handover := tools.ModelHandoverFromMarker(marker); handover != nil {
+			s.handover = handover
+		}
 	case core.EventAttemptDiscard:
 		s.pendingUsage = nil
 	case core.EventToolCall, core.EventToolExecStart, core.EventDiscoveryCall:

@@ -109,7 +109,7 @@ func TestCodeReceiptRejectsMismatchedIDs(t *testing.T) {
 		{name: "extra", results: []Result{results[0], results[1], {ID: "w03"}}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if raw, err := encodeCodeReceipt("receipt-test", plan, tt.results, nil); err == nil {
+			if raw, err := encodeCodeReceipt("receipt-test", plan, tt.results, 0); err == nil {
 				t.Fatalf("accepted mismatched results: %s", raw)
 			}
 		})
@@ -121,7 +121,7 @@ func TestCodeReceiptRejectsEscapedOversize(t *testing.T) {
 	// The text itself is under the cap, but NUL bytes require six-byte
 	// Unicode escapes in JSON strings.
 	results[0].Output = strings.Repeat("\x00", 50<<10)
-	if raw, err := encodeCodeReceipt("receipt-test", plan, results, nil); err == nil {
+	if raw, err := encodeCodeReceipt("receipt-test", plan, results, 0); err == nil {
 		t.Fatalf("accepted oversized output, encoded receipt is %d bytes", len(raw))
 	}
 }
@@ -144,7 +144,7 @@ func makeReceiptTestRoster(n int) (Plan, []Result) {
 func readTestCodeReceipt(t *testing.T, plan Plan, results []Result) receiptTestWire {
 	t.Helper()
 	const id = "receipt-test"
-	raw, err := encodeCodeReceipt(id, plan, results, nil)
+	raw, err := encodeCodeReceipt(id, plan, results, 0)
 	must.NoErr(t, err, "CodeReceipt")
 	if len(raw) > 256<<10 {
 		t.Fatalf("receipt exceeds 256 KiB: %d bytes", len(raw))
@@ -164,16 +164,14 @@ func readTestCodeReceipt(t *testing.T, plan Plan, results []Result) receiptTestW
 
 func TestExecuteCodeModeBoardPosts(t *testing.T) {
 	for _, tc := range []struct {
-		name, options, want string
-		post                bool
+		name, want string
+		post       bool
 	}{
-		{"default idle", "", "0", false},
-		{"default active", "", "2", true},
-		{"posting disabled", `,"tools":["board_read"]`, "", false},
-		{"board disabled", `,"tools":[]`, "", false},
+		{"idle", "0", false},
+		{"active", "2", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := `{"agents":[{"agent":"developer","prompt":"work","count":2}]` + tc.options + `}`
+			const raw = `{"agents":[{"agent":"developer","prompt":"work","count":2}]}`
 			plan, _, err := ParseCodeMode(t.Context(), json.RawMessage(raw))
 			must.NoErr(t, err)
 			receipt, err := ExecuteCodeMode(t.Context(), plan, 0, NewBoard(), func(ctx context.Context, _ Member, _ string, tools []core.Tool) Result {

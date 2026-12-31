@@ -3,7 +3,11 @@ package serve
 // terminalResponse reports the retained runtime, which may differ from the
 // attempted target after a failed or cancelled handover.
 func (exec *responseModelSwapExecution) terminalResponse(id, model string, created int64, status string) map[string]any {
-	provider, effort := exec.plan.requestedProvider, exec.plan.requestedEffort
+	provider := exec.plan.requestedProvider
+	model, effort := exec.plan.record.Final(model, exec.plan.requestedEffort)
+	if exec.committed && exec.candidate != nil {
+		provider = runtimeProviderKey(exec.candidate)
+	}
 	if exec.rolledBack {
 		provider, model, effort = exec.plan.previousProvider, exec.plan.previousModel, exec.plan.previousEffort
 	}

@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/terminaltext"
 	"github.com/term-llm/term-llm/internal/ui"
 )
 
@@ -14,6 +15,10 @@ import (
 type telegramEventAccumulator struct {
 	mu                                                             sync.Mutex
 	text                                                           strings.Builder
+	attemptText                                                    ui.AttemptText
+	fallbackProvider                                               string
+	noticePing                                                     chan<- struct{}
+	pendingNotices                                                 []string
 	activeTools                                                    map[string]string
 	activePhase                                                    string
 	toolsRan                                                       bool
@@ -50,14 +55,54 @@ func newTelegramEventAccumulator(resume *telegramContinuation) *telegramEventAcc
 	return a
 }
 
+func (a *telegramEventAccumulator) configureRefusalNotices(fallbackProvider string, ping chan<- struct{}) {
+	a.mu.Lock()
+	a.fallbackProvider = fallbackProvider
+	a.noticePing = ping
+	a.mu.Unlock()
+}
+
+func (a *telegramEventAccumulator) TakeNotices() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.pendingNotices) == 0 {
+		return nil
+	}
+	out := append([]string(nil), a.pendingNotices...)
+	a.pendingNotices = nil
+	return out
+}
+
 // Apply reduces one event and returns the accumulated prose byte length.
 func (a *telegramEventAccumulator) Apply(ev core.Event) int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.attemptText.Observe(ev)
 	switch ev.Type {
 	case core.EventTextDelta:
 		a.text.WriteString(ev.Text)
 		a.textDeltas++
+	case core.EventAttemptDiscard:
+		discard := a.attemptText.Discard()
+		if discard.DiscardTextBytes > 0 {
+			current := a.text.String()
+			keep := max(0, len(current)-discard.DiscardTextBytes)
+			a.text.Reset()
+			a.text.WriteString(current[:keep])
+		}
+	case core.EventModelSwitch:
+		if ev.Refusal != nil {
+			notice := terminaltext.SanitizeSingleLine(core.RefusalNotice(ev.ModelSwapMarker(a.fallbackProvider)))
+			if notice != "" {
+				a.pendingNotices = append(a.pendingNotices, notice)
+				if a.noticePing != nil {
+					select {
+					case a.noticePing <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}
 	case core.EventReasoningDelta:
 		a.reasoningDeltas++
 	case core.EventToolExecStart:

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/term-llm/term-llm/internal/app/serve/authorship"
+	"github.com/term-llm/term-llm/internal/app/serve/modelswap"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/tools"
 )
@@ -39,9 +40,11 @@ func (s *serveServer) appendResponseTextDelta(runtime *serveRuntime, run *respon
 
 func (s *serveServer) appendResponseAttemptDiscard(runtime *serveRuntime, run *responseRun, state *responseRunStreamState, ev core.Event) error {
 	state.toolsSeen = false
-	return run.appendEvent("response.attempt.discard", map[string]any{
-		"output_index": state.outputIndex,
-	})
+	payload := map[string]any{"output_index": state.outputIndex}
+	if ev.ProviderTurnIndexSet {
+		payload["provider_turn_index"] = ev.ProviderTurnIndex
+	}
+	return run.appendEvent("response.attempt.discard", payload)
 }
 
 func (s *serveServer) appendResponseToolCall(runtime *serveRuntime, run *responseRun, state *responseRunStreamState, ev core.Event) error {
@@ -280,46 +283,16 @@ func (s *serveServer) appendResponseSteering(runtime *serveRuntime, run *respons
 }
 
 func (s *serveServer) appendResponseModelSwitch(runtime *serveRuntime, run *responseRun, state *responseRunStreamState, ev core.Event) error {
-	fromModel := strings.TrimSpace(ev.PreviousModel)
-	toModel := strings.TrimSpace(ev.Model)
-	if toModel == "" {
-		toModel = strings.TrimSpace(ev.Text)
-	}
-	boundaryID := strings.TrimSpace(ev.ModelSwitchBoundaryID)
-	if fromModel == "" || toModel == "" || boundaryID == "" || !ev.ProviderTurnIndexSet {
+	marker := modelswap.RuntimeMarker(ev.ModelSwapMarker(runtimeProviderKey(runtime)))
+	if strings.TrimSpace(marker.FromModel) == "" || strings.TrimSpace(marker.ToModel) == "" || strings.TrimSpace(marker.BoundaryID) == "" || !ev.ProviderTurnIndexSet {
 		return fmt.Errorf("model switch event is missing authoritative runtime identity")
 	}
-	fromEffort := strings.TrimSpace(ev.PreviousReasoningEffort)
-	toEffort := strings.TrimSpace(ev.ReasoningEffort)
-	provider := runtimeProviderKey(runtime)
-	marker := core.ModelSwapMarker{
-		FromProvider: provider,
-		FromModel:    fromModel,
-		FromEffort:   fromEffort,
-		ToProvider:   provider,
-		ToModel:      toModel,
-		ToEffort:     toEffort,
-		BoundaryID:   boundaryID,
-		Status:       "succeeded",
-	}
-	message := core.FormatModelSwapMarker(marker)
 	if state != nil {
-		state.model = toModel
-		state.reasoningEffort = toEffort
+		state.model = marker.ToModel
+		state.reasoningEffort = marker.ToEffort
 		state.reasoningEffortSet = true
 	}
-	return run.appendEvent("response.model_switch", map[string]any{
-		"model":                 toModel,
-		"reasoning_effort":      toEffort,
-		"from_provider":         provider,
-		"from_model":            fromModel,
-		"from_reasoning_effort": fromEffort,
-		"to_provider":           provider,
-		"to_model":              toModel,
-		"to_reasoning_effort":   toEffort,
-		"provider_turn_index":   ev.ProviderTurnIndex,
-		"boundary_id":           boundaryID,
-		"swap_status":           "succeeded",
-		"message":               message,
-	})
+	payload := modelswap.EventPayload(marker)
+	payload["provider_turn_index"] = ev.ProviderTurnIndex
+	return run.appendEvent("response.model_switch", payload)
 }

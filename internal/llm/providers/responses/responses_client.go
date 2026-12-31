@@ -375,8 +375,13 @@ func (c *ResponsesClient) streamHTTPPrepared(ctx context.Context, httpPayload Re
 		// Provider-specific error handling (e.g., ChatGPT rate limits)
 		if c.HandleError != nil {
 			if err := c.HandleError(resp, respBody); err != nil {
-				return nil, err
+				return nil, wrapResponsesHTTPError(resp, err)
 			}
+		}
+
+		// Surface safety refusals directly without attempting previous_response_id or auth retries.
+		if refusalErr := wrapResponsesHTTPError(resp, newHTTPStatusErrorMessagef(resp, respBody, "Responses API error (status %d): %s", resp.StatusCode, responsesAPIErrorDetail(respBody))); isResponsesRefusalError(refusalErr) {
+			return nil, refusalErr
 		}
 
 		// Check for previous_response_id not found error.
@@ -408,7 +413,7 @@ func (c *ResponsesClient) streamHTTPPrepared(ctx context.Context, httpPayload Re
 			}
 			if resp.StatusCode != http.StatusOK {
 				retryBody := readResponsesAPIErrorBody(resp)
-				return nil, newHTTPStatusErrorMessagef(resp, retryBody, "Responses API error (status %d): %s", resp.StatusCode, responsesAPIErrorDetail(retryBody))
+				return nil, wrapResponsesHTTPError(resp, newHTTPStatusErrorMessagef(resp, retryBody, "Responses API error (status %d): %s", resp.StatusCode, responsesAPIErrorDetail(retryBody)))
 			}
 		} else if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			if c.OnAuthRetry != nil {
@@ -433,16 +438,16 @@ func (c *ResponsesClient) streamHTTPPrepared(ctx context.Context, httpPayload Re
 				}
 				if resp.StatusCode != http.StatusOK {
 					retryBody := readResponsesAPIErrorBody(resp)
-					return nil, newHTTPStatusErrorMessagef(resp, retryBody, "Responses API error after re-auth (status %d): %s", resp.StatusCode, responsesAPIErrorDetail(retryBody))
+					return nil, wrapResponsesHTTPError(resp, newHTTPStatusErrorMessagef(resp, retryBody, "Responses API error after re-auth (status %d): %s", resp.StatusCode, responsesAPIErrorDetail(retryBody)))
 				}
 			} else {
 				if apiMessage := responsesAPIErrorMessage(respBody); apiMessage != "" {
-					return nil, newHTTPStatusErrorMessagef(resp, respBody, "Responses API error (status %d): %s", resp.StatusCode, apiMessage)
+					return nil, wrapResponsesHTTPError(resp, newHTTPStatusErrorMessagef(resp, respBody, "Responses API error (status %d): %s", resp.StatusCode, apiMessage))
 				}
-				return nil, newHTTPStatusErrorMessagef(resp, respBody, "Responses API authentication failed (status %d): token may be invalid or expired", resp.StatusCode)
+				return nil, wrapResponsesHTTPError(resp, newHTTPStatusErrorMessagef(resp, respBody, "Responses API authentication failed (status %d): token may be invalid or expired", resp.StatusCode))
 			}
 		} else {
-			return nil, newHTTPStatusErrorMessagef(resp, respBody, "Responses API error (status %d): %s", resp.StatusCode, responsesAPIErrorDetail(respBody))
+			return nil, wrapResponsesHTTPError(resp, newHTTPStatusErrorMessagef(resp, respBody, "Responses API error (status %d): %s", resp.StatusCode, responsesAPIErrorDetail(respBody)))
 		}
 	}
 
@@ -663,6 +668,9 @@ func (s *responsesWebSocketFallbackStream) Recv() (Event, error) {
 		if err == io.EOF || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || len(s.fallbacks) == 0 {
 			return event, err
 		}
+		if isResponsesRefusalError(err) {
+			return event, err
+		}
 		if _, rejected := InvalidFunctionSchemaTool(err); rejected {
 			// The same tools fail identically on retry or over HTTP; let the
 			// caller adjust them instead of downgrading the transport.
@@ -677,6 +685,9 @@ func (s *responsesWebSocketFallbackStream) Recv() (Event, error) {
 		return s.switchToNextFallback(err)
 	}
 	if event.Type == EventError {
+		if isResponsesRefusalError(event.Err) {
+			return event, nil
+		}
 		if s.skipWebSocketRetriesForImmediateHTTP(event.Err) && len(s.fallbacks) == 0 {
 			return event, nil
 		}

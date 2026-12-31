@@ -35,7 +35,7 @@ func (c *runCompactionController) recoverOverflow(f *engineStreamFailureContext,
 		return false, nil
 	}
 	if c.config != nil && IsContextOverflowError(cause) && !c.reactiveDone {
-		return c.compactReactiveOverflow(f.originalTools, f.originalToolChoice)
+		return c.compactReactiveOverflow(*f.originalTools, *f.originalToolChoice)
 	}
 	var tooLarge *core.HistoryTooLargeError
 	if *f.syncToolsExecuted || !c.canCondense() || !errors.As(cause, &tooLarge) {

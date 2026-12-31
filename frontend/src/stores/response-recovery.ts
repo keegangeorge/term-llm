@@ -4,13 +4,19 @@ import type { SessionStore } from './session-store';
 import type { RunEngine } from './run-engine';
 import {
   initialProjection,
+  modelSwapRefusal,
   projectModelSwapProgress,
   responseSubagentProgress,
   withUserReceipt,
+  withModelSwapHandover,
   type ResponseProjection,
 } from '../domain/response';
 import { parsePendingToolCalls } from '../domain/client-tools';
-import { convertServerMessages, olderTranscriptAnchors } from '../domain/transcript';
+import {
+  convertServerMessages,
+  olderTranscriptAnchors,
+  refreshModelSwitches,
+} from '../domain/transcript';
 import type {
   ApprovalPrompt,
   AskUserPrompt,
@@ -24,7 +30,7 @@ import type { InteractionStore } from './interaction-store';
 
 function retainInitiatingMessages(
   existing: Message[],
-  incoming: Message[],
+  incoming: readonly Message[],
   swarmClientMessageId: unknown,
 ): Message[] {
   const incomingIDs = new Set(incoming.map((message) => message.id));
@@ -117,7 +123,7 @@ export function projectSnapshot(
             } satisfies ToolCall;
           })
         : undefined;
-      return {
+      const message: Record<string, unknown> = {
         ...raw,
         id: String(raw.id || `${responseId}:snapshot:${index}`),
         role,
@@ -161,7 +167,13 @@ export function projectSnapshot(
         ...(Number.isFinite(compactionCount) ? { compactionCount } : {}),
         ...(interruptState ? { interruptState } : {}),
         ...(raw.error_type ? { errorType: String(raw.error_type) } : {}),
-      } as Message;
+      };
+      if (role === 'model-swap') {
+        const refusal = modelSwapRefusal(raw.refusal ?? recordValue(raw.model_swap)?.refusal);
+        if (refusal) message.refusal = refusal;
+        else delete message.refusal;
+      }
+      return message as Message;
     })
     .filter(Boolean);
   const status = String(snapshot.status || 'in_progress');
@@ -178,6 +190,12 @@ export function projectSnapshot(
     if (eventType === 'response.approval.prompt')
       recoveredApproval = approvalPrompt(payload, sessionId) || recoveredApproval;
   }
+  const handoverKnown =
+    recoveredModelSwap?.swapStrategy === 'handover' ||
+    existing.messages.some(
+      (message) =>
+        message.boundaryId === `${responseId}:model-swap` && message.swapStrategy === 'handover',
+    );
   const terminal = ['completed', 'cancelled', 'failed'].includes(status);
   if (terminal) {
     recoveredAskUser = null;
@@ -212,7 +230,10 @@ export function projectSnapshot(
     // response recovery payload may legitimately omit that input row.
     messages: retainInitiatingMessages(
       existing.messages,
-      projected,
+      refreshModelSwitches(
+        handoverKnown ? withModelSwapHandover(projected, responseId) : projected,
+        existing.run.responseId === responseId ? existing.messages : [],
+      ),
       snapshot.swarm_instructions === true ? snapshot.client_message_id : undefined,
     ),
     usage: Object.keys(snapshotUsage || {}).length
@@ -327,16 +348,55 @@ export function installSnapshot(
         ? responseId
         : knownContinuationId
       : String(snapshot.continuation_response_id || '').trim() || null;
+  const committedRefusal = [...next.messages]
+    .reverse()
+    .find(
+      (message) =>
+        message.role === 'model-swap' &&
+        message.swapStrategy === 'refusal' &&
+        (!message.swapStatus || message.swapStatus === 'succeeded'),
+    );
+  const rawProvider = String(snapshot.provider || '').trim();
+  const rawModel = String(snapshot.model || '').trim();
+  const regressedModel =
+    Boolean(committedRefusal?.toModel) &&
+    Boolean(rawModel) &&
+    rawModel === committedRefusal?.fromModel &&
+    committedRefusal.fromModel !== committedRefusal.toModel;
+  const regressedProvider =
+    Boolean(committedRefusal?.toProvider) &&
+    Boolean(rawProvider) &&
+    rawProvider === committedRefusal?.fromProvider &&
+    committedRefusal.fromProvider !== committedRefusal.toProvider;
+  const nextProvider = regressedProvider
+    ? committedRefusal!.toProvider!
+    : rawProvider || committedRefusal?.toProvider || '';
+  const nextModel = regressedModel
+    ? committedRefusal!.toModel!
+    : rawModel || committedRefusal?.toModel || '';
+  const priorSession = sessions.sessions.peek().find((session) => session.id === sessionId);
+  const modelChanged =
+    (Boolean(nextProvider) && nextProvider !== (priorSession?.activeProvider || '')) ||
+    (Boolean(nextModel) && nextModel !== (priorSession?.activeModel || ''));
+  const snapshotHasEffort = Object.hasOwn(snapshot, 'reasoning_effort');
+  const nextEffort =
+    regressedModel || regressedProvider
+      ? committedRefusal?.toEffort || ''
+      : snapshotHasEffort
+        ? String(snapshot.reasoning_effort || '')
+        : committedRefusal && modelChanged
+          ? committedRefusal.toEffort || ''
+          : undefined;
   batch(() => {
     runs.value = { ...runs.peek(), [sessionId]: next };
     engine.retireCommittedIntents(sessionId, projected);
     sessions.patch(sessionId, {
-      ...(snapshot.provider ? { activeProvider: String(snapshot.provider) } : {}),
-      ...(snapshot.model ? { activeModel: String(snapshot.model) } : {}),
-      ...(Object.hasOwn(snapshot, 'reasoning_effort')
+      ...(nextProvider ? { activeProvider: nextProvider } : {}),
+      ...(nextModel ? { activeModel: nextModel } : {}),
+      ...(nextEffort !== undefined
         ? {
-            activeEffort: String(snapshot.reasoning_effort || ''),
-            confirmedEffort: String(snapshot.reasoning_effort || ''),
+            activeEffort: nextEffort,
+            confirmedEffort: nextEffort,
           }
         : {}),
     });
@@ -349,7 +409,16 @@ export function installSnapshot(
   });
   if (sessionId === sessions.activeSessionId.peek()) {
     engine.composer.followCommittedRuntime(sessions.activeSession.peek() || undefined, {
-      committed: terminal,
+      committed: terminal || Boolean(committedRefusal),
+      ...(committedRefusal
+        ? {
+            from: {
+              provider: committedRefusal.fromProvider,
+              model: committedRefusal.fromModel,
+              effort: committedRefusal.fromEffort,
+            },
+          }
+        : {}),
     });
   }
   if (sessionId === sessions.activeSessionId.peek()) {

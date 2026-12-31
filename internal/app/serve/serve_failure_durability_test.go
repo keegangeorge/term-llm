@@ -110,6 +110,10 @@ func assertDurableMessagePrefix(t *testing.T, before, after []session.Message) {
 		t.Fatalf("failure removed durable rows: before=%d after=%d", len(before), len(after))
 	}
 	for i := range before {
+		// A switch marker keeps its row but gains its outcome.
+		if marker, ok := core.ParseModelSwapMarker(before[i].ToLLMMessage()); ok && marker.Status == "started" {
+			before[i].Parts = after[i].Parts
+		}
 		if before[i].ID != after[i].ID || before[i].Sequence != after[i].Sequence || before[i].Role != after[i].Role || !reflect.DeepEqual(before[i].Parts, after[i].Parts) {
 			t.Fatalf("failure rewrote durable row %d: before=%+v after=%+v", i, before[i], after[i])
 		}

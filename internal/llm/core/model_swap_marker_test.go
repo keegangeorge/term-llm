@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -59,5 +60,22 @@ func TestModelSwapMarkerExcludedFromProviderHistory(t *testing.T) {
 				t.Fatalf("provider history = %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestRefusalMarkerKeepsReasonAndBoundsTerminalText(t *testing.T) {
+	reason := "one\n\x1b[31m two " + strings.Repeat("界", 150)
+	event := Event{Type: EventModelSwitch, PreviousProvider: "source", PreviousModel: "a", Provider: "target", Model: "b", ModelSwitchBoundaryID: "1", Refusal: &RefusalError{Type: RefusalTypePolicy, Code: "invalid_prompt", Explanation: reason}}
+	marker := event.ModelSwapMarker("fallback")
+	parsed, ok := ParseModelSwapMarker(ModelSwapEventMessage(marker))
+	if !ok || parsed.Refusal == nil || parsed.Refusal.Message != reason || parsed.Refusal.Code != "invalid_prompt" || parsed.Strategy != "refusal" || parsed.Status != ModelSwapSucceeded {
+		t.Fatalf("marker = %+v", parsed)
+	}
+	first, second, ok := strings.Cut(parsed.DisplayText, "\n")
+	if !ok || strings.Contains(first, "\x1b") || !strings.HasPrefix(first, "⚠ source:a refused this request (policy): one") || !strings.HasSuffix(first, "…") || len([]rune(first)) > 170 || second != "↔ Model switch: source:a → target:b (after refusal)" {
+		t.Fatalf("display = %q", parsed.DisplayText)
+	}
+	if got := RefusalNotice(marker); got != "⚠ source:a refused this request (policy) → target:b" {
+		t.Fatalf("notice = %q", got)
 	}
 }

@@ -1,5 +1,5 @@
 // Package swarm runs a collection of existing agents with per-member prompts
-// and optional coordination tools scoped to a single invocation.
+// and shared coordination tools scoped to a single invocation.
 package swarm
 
 import (
@@ -14,7 +14,7 @@ type Options struct {
 	Agent, Model, Prompt, File   string
 	ReadDirs, WriteDirs          []string // Caller-supplied permissions, never set by the JS manifest.
 	Count, Concurrency, MaxTurns int
-	Tools                        []string // nil selects the board; non-nil overrides the manifest
+	Tools                        []string // nil selects the board and manifest tools; non-nil selects exactly these
 	JSON                         bool
 }
 
@@ -31,7 +31,7 @@ type Member struct {
 	Agent  string `json:"agent"`
 	Model  string `json:"model,omitempty"`
 	Prompt string `json:"prompt"`
-	Inbox  *Inbox `json:"-"` // Set per run; nil when posting is disabled.
+	Inbox  *Inbox `json:"-"` // Set per run; nil when the CLI disables posting.
 }
 
 type Definition struct {

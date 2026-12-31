@@ -29,7 +29,7 @@ function createStore(overrides: Parameters<typeof testSession>[0] = {}) {
     olderTranscriptAnchors: [1, 3, 5],
     messages: [
       {
-        id: 'srv_seq_398',
+        id: 'srv_399',
         durableRowId: 399,
         serverSeq: 398,
         role: 'user',
@@ -37,7 +37,7 @@ function createStore(overrides: Parameters<typeof testSession>[0] = {}) {
         created: 200,
       },
       {
-        id: 'srv_seq_399',
+        id: 'srv_400',
         durableRowId: 400,
         serverSeq: 399,
         role: 'assistant',

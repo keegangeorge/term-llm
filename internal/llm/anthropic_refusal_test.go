@@ -18,12 +18,14 @@ import (
 // A refusal is an HTTP 200 with no content. It must surface as an error with
 // the API's reason, once, with its usage.
 func TestAnthropicRefusalIsReported(t *testing.T) {
-	for _, tc := range []struct{ name, partial, details, want string }{
+	for _, tc := range []struct{ name, partial, details, want, wantType string }{
 		{"with reason", "", `{"type":"refusal","category":"cyber","explanation":"Blocked; 503 overloaded is not retried."}`,
-			"Claude refused this request (cyber): Blocked; 503 overloaded is not retried."},
-		{"null details", "", `null`, "Claude refused this request: the provider gave no further reason"},
+			"Claude refused this request (cyber): Blocked; 503 overloaded is not retried.", core.RefusalTypeCyber},
+		{"other category", "", `{"type":"refusal","category":"bio","explanation":"Blocked."}`,
+			"Claude refused this request (bio): Blocked.", ""},
+		{"null details", "", `null`, "Claude refused this request: the provider gave no further reason", ""},
 		{"after partial output", "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"Sure\"}}\n\n",
-			`{"category":null,"explanation":null}`, "Claude refused this request: the provider gave no further reason"},
+			`{"category":null,"explanation":null}`, "Claude refused this request: the provider gave no further reason", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -62,6 +64,9 @@ func TestAnthropicRefusalIsReported(t *testing.T) {
 			var refusal *core.RefusalError
 			if !errors.As(got, &refusal) || got.Error() != tc.want {
 				t.Fatalf("error = %v, want %q", got, tc.want)
+			}
+			if refusal.Type != tc.wantType || refusal.Code != "refusal" {
+				t.Fatalf("refusal = %+v, want Type=%q Code=%q", refusal, tc.wantType, "refusal")
 			}
 			if requests != 1 || inputTokens != 7 {
 				t.Fatalf("requests = %d, input tokens = %d", requests, inputTokens)

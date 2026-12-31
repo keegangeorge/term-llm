@@ -115,10 +115,8 @@ func StreamPlainText(ctx context.Context, events <-chan ui.StreamEvent, suppress
 		case ui.StreamEventRetry:
 			fmt.Fprintf(stderr, "\r%s\n", ev.RetryStatus("Retrying", 0, "..."))
 
-		case ui.StreamEventPhase:
-			if strings.HasPrefix(ev.Phase, core.WarningPhasePrefix) {
-				fmt.Fprintf(stderr, "\n%s\n", terminaltext.SanitizeSingleLine(ev.Phase))
-			}
+		case ui.StreamEventPhase, ui.StreamEventGuardian, ui.StreamEventModelSwitch:
+			writePlainTextStatusEvent(stderr, ev)
 
 		case ui.StreamEventToolEnd:
 			if !suppressToolStatus && batch.complete(ev.ToolCallID, ev.ToolSuccess) {
@@ -130,9 +128,6 @@ func StreamPlainText(ctx context.Context, events <-chan ui.StreamEvent, suppress
 			if !suppressToolStatus {
 				batch.start(ev.ToolCallID, ev.ToolName, ev.ToolInfo)
 			}
-
-		case ui.StreamEventGuardian:
-			WriteGuardianStatus(stderr, ev.Guardian)
 
 		case ui.StreamEventText:
 			if text := newlineCompactor.CompactChunk(terminaltext.Sanitize(ev.Text)); text != "" {

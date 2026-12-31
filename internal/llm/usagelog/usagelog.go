@@ -59,7 +59,9 @@ func (s *stream) Recv() (core.Event, error) {
 		s.mu.Lock()
 		s.total.Add(*event.Use)
 		s.mu.Unlock()
-	case err == io.EOF, err == nil && event.Type == core.EventDone:
+	case err == nil && event.Type == core.EventModelSwitch:
+		s.switchTarget(event.ProviderName, event.Model)
+	case err == io.EOF, err != nil, err == nil && (event.Type == core.EventDone || event.Type == core.EventError):
 		s.flush()
 	}
 	return event, err
@@ -70,12 +72,36 @@ func (s *stream) Close() error {
 	return s.inner.Close()
 }
 
+func (s *stream) switchTarget(providerName, model string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flushLocked()
+	if providerName != "" {
+		s.providerName = providerName
+	}
+	if model != "" {
+		s.model = model
+	} else if providerName != "" {
+		s.model = providerName
+	}
+	s.total = core.Usage{}
+	s.logged = false
+}
+
 func (s *stream) flush() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.logged || (s.total.InputTokens == 0 && s.total.OutputTokens == 0) {
+	s.flushLocked()
+}
+
+func (s *stream) flushLocked() {
+	if s.logged || !hasLoggableUsage(s.total) {
 		return
 	}
 	s.logged = true
 	Record(s.providerName, s.model, "", s.total)
+}
+
+func hasLoggableUsage(u core.Usage) bool {
+	return u.InputTokens != 0 || u.OutputTokens != 0 || u.CachedInputTokens != 0 || u.CacheWriteTokens != 0 || u.CacheWrite1hTokens != 0 || u.WebSearchRequests != 0
 }

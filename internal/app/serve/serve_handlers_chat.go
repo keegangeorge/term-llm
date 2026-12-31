@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -26,7 +27,7 @@ func (s *serveServer) handleChatCompletions(w http.ResponseWriter, r *http.Reque
 	ctx, cancel := context.WithTimeout(r.Context(), s.responseTimeout())
 	defer cancel()
 
-	var req chatCompletionsRequest
+	var req wire.ChatCompletionsRequest
 	if err := decodeJSONBody(r, &req); err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
@@ -79,12 +80,13 @@ func (s *serveServer) handleChatCompletions(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		defer release()
+		ctx = withRequestModel(ctx, sessionID)
 	}
-	populateMissingToolResultNames(messages, runtime.snapshotHistory())
+	wire.PopulateToolResultNames(messages, runtime.snapshotHistory())
 
 	search := runtime.search
-	requestedTools := parseChatRequestedToolNames(req.Tools)
-	toolChoice := parseToolChoice(req.ToolChoice)
+	requestedTools := wire.ChatToolNames(req.Tools)
+	toolChoice := wire.ParseToolChoice(req.ToolChoice)
 
 	serverTools := runtime.selectTools(requestedTools)
 	mappedTargets := make(map[string]bool)
@@ -103,7 +105,7 @@ func (s *serveServer) handleChatCompletions(w http.ResponseWriter, r *http.Reque
 			tools = append(tools, t)
 		}
 	}
-	for _, ct := range chatToolsToSpecs(req.Tools) {
+	for _, ct := range wire.ChatToolSpecs(req.Tools) {
 		if !serverNames[ct.Name] {
 			tools = append(tools, ct)
 		}
@@ -128,6 +130,9 @@ func (s *serveServer) handleChatCompletions(w http.ResponseWriter, r *http.Reque
 		ToolMap:             runtime.toolMap,
 		Debug:               runtime.debug,
 		DebugRaw:            runtime.debugRaw,
+	}
+	if stateful && llmReq.Model == "" {
+		llmReq.Model, llmReq.ReasoningEffort = s.sessionModel(ctx, sessionID, runtime)
 	}
 	if req.MaxTokens > 0 {
 		llmReq.MaxOutputTokens = req.MaxTokens
@@ -174,14 +179,15 @@ func (s *serveServer) handleChatCompletions(w http.ResponseWriter, r *http.Reque
 		result.ToolCalls = filtered
 	}
 
-	model := llmReq.Model
-	if model == "" {
-		model = runtime.defaultModel
-	}
+	model := cmp.Or(result.SwitchedModel, llmReq.Model, runtime.selection().Model)
 	writeJSON(w, http.StatusOK, chatCompletionFinalResponse(result, model))
 }
 
-func (s *serveServer) streamChatCompletions(ctx context.Context, w http.ResponseWriter, runtime *serveRuntime, stateful bool, replaceHistory bool, inputMessages []core.Message, llmReq core.Request, streamOpts *chatStreamOptions, sessionID string) {
+func (rt *serveRuntime) compatibilityStream(ctx context.Context, req core.Request, model string, emit func(core.Event) error) *wire.CompatibilityStream {
+	return wire.NewCompatibilityStream(ctx, req, rt.modelPolicyConfig, runtimeProviderKey(rt), model, rt.engine.RefusalHandover() != nil, emit)
+}
+
+func (s *serveServer) streamChatCompletions(ctx context.Context, w http.ResponseWriter, runtime *serveRuntime, stateful bool, replaceHistory bool, inputMessages []core.Message, llmReq core.Request, streamOpts *wire.ChatStreamOptions, sessionID string) {
 	w = newStreamingResponseWriter(w, serveStreamWriteTimeout)
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -192,10 +198,7 @@ func (s *serveServer) streamChatCompletions(ctx context.Context, w http.Response
 	setSSEHeaders(w)
 	flusher.Flush()
 	respID := "chatcmpl_" + sessionOrRandomID(sessionID)
-	model := llmReq.Model
-	if model == "" {
-		model = runtime.defaultModel
-	}
+	model := cmp.Or(llmReq.Model, runtime.selection().Model)
 	created := time.Now().Unix()
 
 	ctx, cancelShutdown := s.contextWithShutdown(ctx)
@@ -204,13 +207,14 @@ func (s *serveServer) streamChatCompletions(ctx context.Context, w http.Response
 	pingMu, stopPing := wire.SSEKeepalive(ctx, w, flusher, 10*time.Second)
 
 	first := true
-	toolCallSeen := false
 	toolCallIndex := 0
-	result, err := runtime.RunWithEvents(ctx, stateful, replaceHistory, inputMessages, llmReq, func(ev core.Event) error {
+	emit := func(ev core.Event) error {
 		pingMu.Lock()
 		defer pingMu.Unlock()
 		var writeErr error
 		switch ev.Type {
+		case core.EventModelSwitch:
+			model = ev.Model
 		case core.EventTextDelta:
 			delta := map[string]any{"content": ev.Text}
 			if first {
@@ -225,13 +229,9 @@ func (s *serveServer) streamChatCompletions(ctx context.Context, w http.Response
 				"choices": []map[string]any{{"index": 0, "delta": delta}},
 			})
 		case core.EventToolCall:
-			if ev.Tool == nil {
+			if ev.Tool == nil || (s.cfg.suppressServerTools && runtime.isServerExecutedTool(ev.Tool.Name)) {
 				return nil
 			}
-			if s.cfg.suppressServerTools && runtime.isServerExecutedTool(ev.Tool.Name) {
-				return nil
-			}
-			toolCallSeen = true
 			if first {
 				if err := writeChatStreamChunk(w, map[string]any{
 					"id":      respID,
@@ -296,7 +296,9 @@ func (s *serveServer) streamChatCompletions(ctx context.Context, w http.Response
 		}
 		flusher.Flush()
 		return nil
-	})
+	}
+	stream := runtime.compatibilityStream(ctx, llmReq, model, emit)
+	result, err := runtime.RunWithEvents(ctx, stateful, replaceHistory, inputMessages, llmReq, stream.Observe)
 	stopPing() // wait for keepalive goroutine before any final writes
 
 	if err != nil {
@@ -324,7 +326,7 @@ func (s *serveServer) streamChatCompletions(ctx context.Context, w http.Response
 	}
 
 	finishReason := "stop"
-	if toolCallSeen {
+	if toolCallIndex > 0 {
 		finishReason = "tool_calls"
 	}
 	_ = writeChatStreamChunk(w, map[string]any{

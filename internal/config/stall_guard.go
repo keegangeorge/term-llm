@@ -158,5 +158,6 @@ func providerModelConfigFromMap(m map[string]any) ProviderModelConfig {
 		DefaultReasoningEffort: stringFromMap(m, "default_reasoning_effort"),
 		VisionVia:              stringFromMap(m, "vision_via"),
 		StallGuard:             modelStallGuardFromMap(m),
+		OnRefusal:              modelOnRefusalFromMap(m),
 	}
 }

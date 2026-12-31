@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -73,10 +74,7 @@ func (s *serveServer) executeSynchronousResponse(ctx context.Context, w http.Res
 		result.ToolCalls = filtered
 	}
 
-	model := llmReq.Model
-	if model == "" {
-		model = runtime.defaultModel
-	}
+	model := cmp.Or(result.SwitchedModel, llmReq.Model, runtime.selection().Model)
 
 	setSessionNumberHeader(w, runtime)
 
@@ -86,7 +84,7 @@ func (s *serveServer) executeSynchronousResponse(ctx context.Context, w http.Res
 		writeOpenAIError(w, http.StatusInternalServerError, "server_error", err.Error())
 		return
 	}
-	s.scheduleAutoTitle(sessionID, runtime.providerKey)
+	s.scheduleAutoTitle(sessionID, runtime.selection().Key)
 
 	writeJSON(w, http.StatusOK, responsesFinalResponse(result, model, respID, created))
 }

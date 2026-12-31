@@ -61,7 +61,7 @@ func (e *askStreamingExecution) run() (askExecutionResult, error) {
 	result := askExecutionResult{stats: e.adapter.Stats()}
 	events := e.events
 	if e.useRichRenderer && e.toolMgr != nil {
-		_, e.teaProgram = NewRendererProgram(e.cfg, e.toolMgr, e.engine, e.store, e.session, events)
+		_, e.teaProgram = newRendererProgramWithStderr(e.cfg, e.toolMgr, e.engine, e.store, e.session, events, e.stderr)
 	}
 	render := e.renderFn
 	if render == nil {
@@ -69,7 +69,7 @@ func (e *askStreamingExecution) run() (askExecutionResult, error) {
 			if e.teaProgram != nil {
 				return RunStreamProgram(ctx, e.teaProgram)
 			}
-			return StreamWithRenderer(ctx, e.cfg, events, e.engine, e.store, e.session)
+			return streamWithRendererTo(ctx, e.cfg, events, e.engine, e.store, e.session, e.stderr)
 		}
 	}
 	streamCtx, cancelStream := context.WithCancel(e.ctx)

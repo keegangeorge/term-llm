@@ -27,13 +27,13 @@ func (e *Engine) SetUsageCheckpointCallback(cb UsageCheckpointCallback) {
 	e.callbackMu.Unlock()
 }
 
-// usageCheckpointCallback returns the callback only for a provider whose turn
-// can span several model calls; every other turn completes after one call.
-func (e *Engine) usageCheckpointCallback() UsageCheckpointCallback {
+// usageCheckpointCallbackFor returns the callback only for a provider whose
+// turn can span several model calls; every other turn completes after one call.
+func (e *Engine) usageCheckpointCallbackFor(provider core.Provider) UsageCheckpointCallback {
 	e.callbackMu.RLock()
 	cb := e.onUsageCheckpoint
 	e.callbackMu.RUnlock()
-	if cb == nil || !e.provider.Capabilities().InlineToolLoop {
+	if cb == nil || provider == nil || !provider.Capabilities().InlineToolLoop {
 		return nil
 	}
 	return cb

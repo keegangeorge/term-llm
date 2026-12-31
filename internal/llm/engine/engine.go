@@ -9,6 +9,7 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/cachewarm"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
+	"github.com/term-llm/term-llm/internal/llm/engine/refusalhandover"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -76,13 +77,27 @@ type AssistantSnapshotCallback func(ctx context.Context, turnIndex int, assistan
 // RuntimeSwitch describes the exact request runtime transition applied between
 // provider turns. Empty effort means the provider's automatic/default effort.
 type RuntimeSwitch struct {
+	PreviousProvider        string
 	PreviousModel           string
 	PreviousReasoningEffort string
+	Provider                string
 	Model                   string
 	ReasoningEffort         string
 	ProviderTurnIndex       int
 	BoundaryID              string
+	Refusal                 *core.RefusalError
+	// TargetProvider is the prepared instance for a provider change. The engine
+	// owns its lifecycle; consumers must not serialize it or make requests here.
+	TargetProvider core.Provider `json:"-"`
 }
+
+// RefusalHandoverTarget describes the replacement provider and runtime settings
+// constructed for a safety-refusal handover.
+type RefusalHandoverTarget = refusalhandover.Target
+
+// RefusalHandoverFunc builds the handover target for a refused request, or
+// returns (nil, nil) when no handover is configured.
+type RefusalHandoverFunc = refusalhandover.Resolver
 
 // RuntimeSwitchCallback durably records an applied transition before the next
 // provider turn can produce output.
@@ -113,6 +128,7 @@ type Engine struct {
 	codeModeCapture  core.CodeModeAuthorityCapture
 	codeModules      map[string]codeModule
 	codeModeSessions *codeModeSessions
+	providerMu       sync.RWMutex
 	provider         core.Provider
 	tools            *ToolRegistry
 	debugLogger      DebugLogger
@@ -147,7 +163,8 @@ type Engine struct {
 	onUsageCheckpoint UsageCheckpointCallback
 	// onCompaction is called after context compaction completes.
 	onCompaction           CompactionCallback
-	stallGuard             StallGuardOptions // protected by callbackMu
+	onRefusalHandover      RefusalHandoverFunc // protected by callbackMu
+	stallGuard             StallGuardOptions   // protected by callbackMu
 	callbackMu             sync.RWMutex
 	steeringTransition     *SteeringTransition
 	steeringTransitionDone chan struct{}
@@ -357,8 +374,28 @@ func NewEngine(provider core.Provider, tools *ToolRegistry) *Engine {
 		toolRunPrefix:    newEngineToolRunPrefix(),
 	}
 	e.codeModeSessions = newCodeModeSessions(e)
+	e.wireProviderTools(provider)
+	return e
+}
 
-	// Wire up tool executors for providers that expose term-llm tools over an external bridge.
+func (e *Engine) currentProvider() core.Provider {
+	e.providerMu.RLock()
+	p := e.provider
+	e.providerMu.RUnlock()
+	return p
+}
+
+// Provider returns the engine's active provider safely across goroutines.
+func (e *Engine) Provider() core.Provider { return e.currentProvider() }
+
+func (e *Engine) installProvider(provider core.Provider) {
+	e.wireProviderTools(provider)
+	e.providerMu.Lock()
+	e.provider = provider
+	e.providerMu.Unlock()
+}
+
+func (e *Engine) wireProviderTools(provider core.Provider) {
 	if setter, ok := provider.(ToolExecutorSetter); ok {
 		setter.SetToolExecutor(func(ctx context.Context, name string, args json.RawMessage) (core.ToolOutput, error) {
 			ctx, release, err := restart.Child(ctx)
@@ -380,8 +417,22 @@ func NewEngine(provider core.Provider, tools *ToolRegistry) *Engine {
 			return e.executeBridgeTool(ctx, name, tool, args)
 		})
 	}
+}
 
-	return e
+// SetRefusalHandover installs the callback that builds a replacement provider
+// when the current provider's safety system refuses a request.
+func (e *Engine) SetRefusalHandover(fn RefusalHandoverFunc) {
+	e.callbackMu.Lock()
+	e.onRefusalHandover = fn
+	e.callbackMu.Unlock()
+}
+
+// RefusalHandover returns the configured refusal handover callback.
+func (e *Engine) RefusalHandover() RefusalHandoverFunc {
+	e.callbackMu.RLock()
+	fn := e.onRefusalHandover
+	e.callbackMu.RUnlock()
+	return fn
 }
 
 // TriggerChaosFailure arms a one-shot synthetic replayable stream failure. It is
@@ -540,7 +591,7 @@ func (e *Engine) AddDynamicToolForRun(runID string, tool core.Tool) bool {
 	pending[spec.Name] = spec
 	e.pendingToolsMu.Unlock()
 
-	if publisher, ok := e.provider.(DynamicToolPublisher); ok {
+	if publisher, ok := e.currentProvider().(DynamicToolPublisher); ok {
 		if err := publisher.PublishDynamicTools([]core.ToolSpec{spec}); err != nil {
 			// Keep the normal pending queue as a fallback for the next provider
 			// turn, but make the inline publication failure diagnosable.
@@ -610,7 +661,7 @@ func (e *Engine) hasPendingToolSpecs(runID string) bool {
 }
 
 func (e *Engine) requestInlineFlush() {
-	if flusher, ok := e.provider.(InlineFlusher); ok {
+	if flusher, ok := e.currentProvider().(InlineFlusher); ok {
 		flusher.RequestInlineFlush()
 	}
 }
@@ -619,7 +670,7 @@ func (e *Engine) requestInlineFlush() {
 // at its next tool boundary. Without provider support the message waits for the
 // end of that loop. API providers already yield at every tool boundary.
 func (e *Engine) requestBoundaryFlush() {
-	if flusher, ok := e.provider.(BoundaryFlusher); ok {
+	if flusher, ok := e.currentProvider().(BoundaryFlusher); ok {
 		flusher.RequestBoundaryFlush(e.hasPendingSteering)
 	}
 }
@@ -631,17 +682,17 @@ func (e *Engine) hasPendingSteering() bool {
 }
 
 func (e *Engine) providerSupportsInlineFlush() bool {
-	flusher, ok := e.provider.(InlineFlusher)
+	flusher, ok := e.currentProvider().(InlineFlusher)
 	return ok && flusher.SupportsInlineFlush()
 }
 
 func (e *Engine) providerSupportsImmediateInterruption() bool {
-	interrupter, ok := e.provider.(ImmediateInterrupter)
+	interrupter, ok := e.currentProvider().(ImmediateInterrupter)
 	return ok && interrupter.SupportsImmediateInterruption()
 }
 
 func (e *Engine) ClearInlineFlush() {
-	if resetter, ok := e.provider.(InlineFlushResetter); ok {
+	if resetter, ok := e.currentProvider().(InlineFlushResetter); ok {
 		resetter.ClearInlineFlush()
 	}
 }
@@ -719,7 +770,7 @@ func (e *Engine) resetConversationState() {
 	e.pendingToolsMu.Unlock()
 
 	// Reset provider-side conversation state if supported
-	resetProviderConversation(e.provider)
+	resetProviderConversation(e.currentProvider())
 }
 
 // ResetSessionState resets provider continuation and any tool-owned cached

@@ -76,9 +76,10 @@ func IsBranchableMessage(message Message) bool {
 }
 
 // CreateBranch materializes a normal linear child session containing the source
-// transcript prefix through opts.AnchorMessageID. The dedicated edge table is
-// metadata only; provider state, redo state, plans, goals, and cumulative usage
-// are not copied. Tip forks can inherit the parent's context estimate checkpoint.
+// transcript prefix through opts.AnchorMessageID, plus any trailing switch
+// markers at the tip. The dedicated edge table is metadata only; provider state,
+// redo state, plans, goals, and cumulative usage are not copied. Tip forks can
+// inherit the parent's context estimate checkpoint.
 func (s *SQLiteStore) CreateBranch(ctx context.Context, sourceSessionID string, opts CreateBranchOptions) (BranchResult, error) {
 	if s == nil || !s.hasSessionBranches || !s.hasTranscriptRev || !s.hasMessageStreamIdentity || !s.hasMessageClientID {
 		return BranchResult{}, ErrBranchingUnsupported

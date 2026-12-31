@@ -26,13 +26,20 @@ type SpawnAgentArgs = agentdto.SpawnAgentArgs
 // SpawnAgentResult is the result returned by spawn_agent.
 type SpawnAgentResult = agentdto.SpawnAgentResult
 
+// ModelHandover and ModelHandoverRefusal report a child refusal handover.
+type ModelHandover = agentdto.ModelHandover
+type ModelHandoverRefusal = agentdto.ModelHandoverRefusal
+
+// ModelHandoverFromMarker projects a durable refusal swap marker for a parent.
+var ModelHandoverFromMarker = agentdto.ModelHandoverFromMarker
+
 // ParseSpawnAgentResult decodes the durable JSON contract returned by
 // spawn_agent. Callers should use the matching tool call/result identity to
 // decide whether content belongs to spawn_agent; this parser intentionally does
 // not accept arbitrary plain text as a legacy result.
 func ParseSpawnAgentResult(content string) (SpawnAgentResult, error) {
 	return agentdto.Parse(content, func(result *SpawnAgentResult) bool {
-		return result.AgentName != "" || result.Output != "" || result.Error != "" || result.Type != "" || result.Duration != 0 || result.SessionID != "" || result.AgentID != "" || result.Status != ""
+		return result.AgentName != "" || result.Output != "" || result.Error != "" || result.Type != "" || result.Duration != 0 || result.SessionID != "" || result.AgentID != "" || result.Status != "" || result.ModelHandover != nil
 	})
 }
 

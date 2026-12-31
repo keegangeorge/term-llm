@@ -66,6 +66,9 @@ func TestLiveModelSwitchReachesNextDelegation(t *testing.T) {
 	}
 	sess, err := h.store.Get(ctx, "model-test")
 	must.NoErr(t, err)
+	if _, switches := storedSwitches(t, h.store, "model-test"); len(switches) != 1 || switches[0].FromModel != "sol" || switches[0].ToModel != "astra" {
+		t.Fatalf("recorded switches = %+v", switches)
+	}
 	if sess.Model != "astra" || sess.MessageCount != 1 {
 		t.Fatalf("model=%s messages=%d", sess.Model, sess.MessageCount)
 	}
@@ -73,7 +76,7 @@ func TestLiveModelSwitchReachesNextDelegation(t *testing.T) {
 		t.Fatalf("events = %#v", events)
 	}
 	rt, ok := h.server.sessionMgr.Get("model-test")
-	if !ok || len(rt.history) != 1 {
+	if !ok || len(rt.history) != 2 {
 		t.Fatal("lost chat history")
 	}
 	p := rt.provider.(*mockprovider.MockProvider)
@@ -150,9 +153,9 @@ func TestLiveModelRebindDuringPreparation(t *testing.T) {
 	}
 }
 
-type failLiveModelUpdate struct{ session.Store }
+type failLiveModelMarker struct{ session.Store }
 
-func (failLiveModelUpdate) Update(context.Context, *session.Session) error {
+func (failLiveModelMarker) AddMessage(context.Context, string, *session.Message) error {
 	return errors.New("store write failed")
 }
 
@@ -160,7 +163,7 @@ func TestLiveModelPersistenceFailure(t *testing.T) {
 	h := liveModelHarness(t)
 	old, _, err := h.server.runtimeForRequest(t.Context(), "model-test")
 	must.NoErr(t, err)
-	h.server.store = failLiveModelUpdate{h.store}
+	h.server.store = failLiveModelMarker{h.store}
 	if got := controlModel(t, h, "astra"); got.Status != "unavailable" {
 		t.Fatalf("failed store = %+v", got)
 	}

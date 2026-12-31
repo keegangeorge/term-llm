@@ -73,7 +73,8 @@ func (r *cmdRunner) newCompactionPromptRenderer(rt *serveRuntime, override strin
 			return "", err
 		}
 		flags := cli
-		flags.ActiveProvider, flags.ActiveModel = rt.providerKey, rt.defaultModel
+		current := rt.selection()
+		flags.ActiveProvider, flags.ActiveModel = current.Key, current.Model
 		if rt.sessionMeta != nil {
 			flags.ActiveProvider = firstNonEmptyString(rt.sessionMeta.ProviderKey, flags.ActiveProvider)
 			flags.ActiveModel = firstNonEmptyString(rt.sessionMeta.Model, flags.ActiveModel)

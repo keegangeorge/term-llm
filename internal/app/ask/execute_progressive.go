@@ -60,9 +60,7 @@ func (e *askProgressiveExecution) run() (askExecutionResult, error) {
 		go func() {
 			defer close(done)
 			for event := range events {
-				if event.Type == ui.StreamEventGuardian {
-					WriteGuardianStatus(e.stderr, event.Guardian)
-				}
+				writeProgressivePorcelainEvent(e.stderr, event)
 			}
 		}()
 	}
@@ -93,7 +91,7 @@ func (e *askProgressiveExecution) run() (askExecutionResult, error) {
 	}
 	var program *tea.Program
 	if e.useRichRenderer && e.toolMgr != nil {
-		_, program = NewRendererProgram(e.cfg, e.toolMgr, e.engine, e.store, e.session, events)
+		_, program = newRendererProgramWithStderr(e.cfg, e.toolMgr, e.engine, e.store, e.session, events, e.stderr)
 	}
 	render := e.renderFn
 	if render == nil {
@@ -101,7 +99,7 @@ func (e *askProgressiveExecution) run() (askExecutionResult, error) {
 			if program != nil {
 				return RunStreamProgram(ctx, program)
 			}
-			return StreamWithRenderer(ctx, e.cfg, events, e.engine, e.store, e.session)
+			return streamWithRendererTo(ctx, e.cfg, events, e.engine, e.store, e.session, e.stderr)
 		}
 	}
 	var progressive askProgressiveRunResult

@@ -135,7 +135,7 @@ func (s *SQLiteStore) appendMessagesWithRush(ctx context.Context, sessionID stri
 		if err != nil {
 			return err
 		}
-		if err := checkpointResponseRunFenceTx(ctx, conn, sessionID, rev); err != nil {
+		if err := s.finishTranscriptWriteTx(ctx, conn, sessionID, rev); err != nil {
 			return err
 		}
 		if rush != nil {
@@ -210,7 +210,7 @@ func (s *SQLiteStore) addMessageExplicitSequence(ctx context.Context, sessionID 
 	if err != nil {
 		return 0, 0, err
 	}
-	if err := checkpointResponseRunFenceTx(ctx, tx, sessionID, rev); err != nil {
+	if err := s.finishTranscriptWriteTx(ctx, tx, sessionID, rev); err != nil {
 		return 0, 0, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -230,8 +230,8 @@ type sqliteQueryExecer interface {
 }
 
 func (s *SQLiteStore) bumpTranscriptRev(ctx context.Context, execer sqliteQueryExecer, sessionID string) (int64, error) {
-	if !s.hasTranscriptRev {
-		return 0, nil
+	if commit := switchCommitFrom(ctx); !s.hasTranscriptRev || commit != nil && commit.KeepRedo {
+		return s.bumpTranscriptRevPreservingRedo(ctx, execer, sessionID)
 	}
 	// session_redo was introduced after transcript revisions. Keep invalidation
 	// below the compatibility guard so old read-only schemas never query a table
@@ -376,7 +376,7 @@ func (s *SQLiteStore) updateMessage(ctx context.Context, sessionID string, msg *
 		if err != nil {
 			return err
 		}
-		if err := checkpointResponseRunFenceTx(ctx, tx, sessionID, rev); err != nil {
+		if err := s.finishTranscriptWriteTx(ctx, tx, sessionID, rev); err != nil {
 			return err
 		}
 
@@ -575,7 +575,7 @@ func (s *SQLiteStore) replaceTranscript(ctx context.Context, sessionID string, m
 		if err != nil {
 			return err
 		}
-		if err := checkpointResponseRunFenceTx(ctx, tx, sessionID, rev); err != nil {
+		if err := s.finishTranscriptWriteTx(ctx, tx, sessionID, rev); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {
@@ -726,6 +726,9 @@ func (s *SQLiteStore) CompactMessagesWithCacheRoutingID(ctx context.Context, ses
 		}
 		rev, err := s.bumpTranscriptRev(ctx, tx, sessionID)
 		if err != nil {
+			return err
+		}
+		if err := s.finishTranscriptWriteTx(ctx, tx, sessionID, rev); err != nil {
 			return err
 		}
 		return s.commitWithOwnTranscriptRev(tx, sessionID, rev)
@@ -1022,8 +1025,9 @@ func (s *SQLiteStore) UndoLastUserTurn(ctx context.Context, sessionID string, ex
 	if err := conn.QueryRowContext(ctx, `SELECT COALESCE(compaction_seq, -1) FROM sessions WHERE id = ?`, sessionID).Scan(&compactionSeq); err != nil {
 		return TranscriptMutationResult{}, err
 	}
-	if compactionSeq < 0 {
-		compactionSeq = 0
+	briefingEnd := compactionSeq
+	if compactionSeq >= 0 {
+		briefingEnd++
 	}
 	var targetID int64
 	var targetSeq int
@@ -1031,8 +1035,8 @@ func (s *SQLiteStore) UndoLastUserTurn(ctx context.Context, sessionID string, ex
 	realUserPredicate := realUserMessageSQL("", s.hasMessageCompactionTail) + " AND " + notStallGuardNudgeSQL("")
 	err = conn.QueryRowContext(ctx, `
 		SELECT id, sequence FROM messages
-		WHERE session_id = ? AND sequence >= ? AND `+realUserPredicate+`
-		ORDER BY sequence DESC, id DESC LIMIT 1`, sessionID, compactionSeq).Scan(&targetID, &targetSeq)
+		WHERE session_id = ? AND sequence >= ? AND NOT `+openingBriefingSQL+` AND `+realUserPredicate+`
+		ORDER BY sequence DESC, id DESC LIMIT 1`, sessionID, compactionSeq, briefingEnd).Scan(&targetID, &targetSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TranscriptMutationResult{}, ErrNothingToUndo
 	}
@@ -1069,6 +1073,10 @@ func (s *SQLiteStore) UndoLastUserTurn(ctx context.Context, sessionID string, ex
 		}
 	}
 	userText = composerText.String()
+	suffix, keptIDs, err := splitUndoSuffix(suffix)
+	if err != nil {
+		return TranscriptMutationResult{}, fmt.Errorf("select undo rows: %w", err)
+	}
 	suffixJSON, err := json.Marshal(suffix)
 	if err != nil {
 		return TranscriptMutationResult{}, fmt.Errorf("encode undo suffix: %w", err)
@@ -1077,7 +1085,7 @@ func (s *SQLiteStore) UndoLastUserTurn(ctx context.Context, sessionID string, ex
 	if err != nil {
 		return TranscriptMutationResult{}, fmt.Errorf("encode undo metadata: %w", err)
 	}
-	if _, err := conn.ExecContext(ctx, `DELETE FROM messages WHERE session_id = ? AND (sequence > ? OR (sequence = ? AND id >= ?))`, sessionID, startSeq, startSeq, startID); err != nil {
+	if _, err := conn.ExecContext(ctx, `DELETE FROM messages WHERE session_id = ? AND (sequence > ? OR (sequence = ? AND id >= ?)) AND id NOT IN (SELECT value FROM json_each(?))`, sessionID, startSeq, startSeq, startID, keptIDs); err != nil {
 		return TranscriptMutationResult{}, fmt.Errorf("delete undo suffix: %w", err)
 	}
 	if _, err := conn.ExecContext(ctx, compactiondb.ResetProviderStateSQL, sessionID); err != nil {

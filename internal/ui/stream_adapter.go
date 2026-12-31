@@ -257,7 +257,12 @@ func (a *StreamAdapter) forwardStreamEvent(ctx context.Context, event *core.Even
 			return true
 		}
 		a.updateStats(func(stats *SessionStats) { stats.SetModel(model) })
-		return a.emit(ctx, ModelSwitchEvent(model, event.ReasoningEffort))
+		switchEvent := ModelSwitchEvent(model, event.ReasoningEffort)
+		if event.Refusal != nil {
+			marker := event.ModelSwapMarker("")
+			switchEvent.ModelSwap = &marker
+		}
+		return a.emit(ctx, switchEvent)
 	case core.EventSteering:
 		return event.Text == "" || a.emit(ctx, SteeringEventWithMessage(event.Text, event.SteeringID, event.Message))
 	}
@@ -411,7 +416,14 @@ func (a *StreamAdapter) processToolCall(ctx context.Context, event core.Event) b
 // Nested rows may use the built-in spawn receipt, never raw child output.
 func agentRowOutput(event core.Event) string {
 	if r := event.SpawnAgentReceipt; event.ToolName == tools.SpawnAgentToolName && r != nil && r.ID != "" && knownSubagentStatus(r.Status) {
-		data, _ := json.Marshal(agentRowReceipt{ID: r.ID, Status: r.Status})
+		row := agentRowReceipt{ID: r.ID, Status: r.Status}
+		if event.ParentToolCallID == "" {
+			if receipt, ok := parseAgentReceipt(event.ToolOutput); ok && receipt.ID == r.ID {
+				row.RunGeneration = receipt.RunGeneration
+				row.Handover = receipt.Handover
+			}
+		}
+		data, _ := json.Marshal(row)
 		return string(data)
 	}
 	if event.ParentToolCallID != "" {

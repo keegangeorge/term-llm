@@ -42,6 +42,7 @@ func (m *Model) CurrentAgentMentionEngine() *engine.Engine {
 func (m *Model) replaceEngine(engine *engine.Engine) {
 	engine.SetStallGuard(m.engine.StallGuard())
 	engine.SetCacheKeepalive(m.engine.CacheKeepalive())
+	engine.SetRefusalHandover(m.engine.RefusalHandover())
 	engine.SetCodeModeCellIDReserver(session.CodeCellIDReserver(m.store))
 	engine.SetSessionRecords(session.EngineRecords(m.store))
 	scratchwire.Bind(m.config, m.store, m.SessionID(), m.provider, engine, m.toolMgr)

@@ -5,7 +5,7 @@
     case 'tools':
       return `# Swarm tools
 
-For custom tools, pass a self-contained inline ES module as \`source\` (up to 64 KiB), not a path and not alongside top-level \`agents\` or \`tools\`. The module must \`export default { agents, tools }\`. It cannot import modules or call parent host tools. Declare built-in board tools by name and custom tools as objects with \`name\`, \`description\`, an object JSON Schema in \`parameters\`, and \`execute(args, ctx)\` returning a JSON value.
+For custom tools, pass a self-contained inline ES module as \`source\` (up to 64 KiB), not a path and not alongside top-level \`agents\`. The module must \`export default { agents, tools }\`. It cannot import modules or call parent host tools. Declare each custom tool as an object with \`name\`, \`description\`, an object JSON Schema in \`parameters\`, and \`execute(args, ctx)\` returning a JSON value. Members get these in addition to the board, which you do not need to declare.
 
 \`\`\`js
 return await swarm.run({ source: \`

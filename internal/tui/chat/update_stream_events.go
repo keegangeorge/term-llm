@@ -280,6 +280,10 @@ func (m *Model) handleStreamPhase(msg streamEventMsg, ev ui.StreamEvent, state *
 }
 
 func (m *Model) handleStreamModelSwitch(msg streamEventMsg, ev ui.StreamEvent, state *streamCommandBuffer) {
+	if ev.ModelSwap != nil && ev.ModelSwap.Refusal != nil {
+		m.handleRefusalModelSwitch(msg, ev, state)
+		return
+	}
 	if m.stats != nil {
 		m.stats.SetModel(ev.Text)
 	}

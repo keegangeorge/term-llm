@@ -8,6 +8,7 @@ import (
 
 	"github.com/term-llm/term-llm/internal/llm/core"
 	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
+	"github.com/term-llm/term-llm/internal/llm/engine/refusalhandover"
 
 	"github.com/term-llm/term-llm/internal/llm/usagelog"
 	"github.com/term-llm/term-llm/internal/restart"
@@ -40,53 +41,18 @@ func (e *Engine) Stream(ctx context.Context, req core.Request) (_ core.Stream, s
 	// Until this request is proven agentic, it has no boundary at which it can
 	// consume steering. This also clears accepting state left by a prior run.
 	e.markSteeringRunNonConsuming()
-	req.Messages = core.FilterConversationMessages(req.Messages)
+	req.Messages = refusalhandover.ProviderHistory(req.Messages)
 
 	persistentProvider, err := e.persistentProvider(req)
 	if err != nil {
 		return nil, err
 	}
-	caps := e.provider.Capabilities()
+	provider := e.currentProvider()
+	caps := provider.Capabilities()
+	handover := refusalhandover.NewState(req)
 
-	// 1. Handle external search/fetch tool injection
-	// If Search is enabled, add web_search and read_url tools to the tool list.
-	// The LLM will use them naturally during conversation like any other tool.
-	if req.Search {
-		needsExternalSearch := !caps.NativeWebSearch || req.ForceExternalSearch
-		needsExternalFetch := (!caps.NativeWebFetch || req.ForceExternalSearch) && !req.DisableExternalWebFetch
-
-		// Callers commonly pre-populate req.Tools from the full registry. Remove
-		// external search tools when the provider owns that capability so native
-		// search is exclusive rather than silently competing with (for example)
-		// an Exa-backed MCP tool. Forced external search keeps the external tools.
-		req.Tools = filterExternalSearchTools(req.Tools, needsExternalSearch, needsExternalFetch)
-
-		if needsExternalSearch {
-			if t, ok := e.tools.Get(core.WebSearchToolName); ok {
-				if !hasToolNamed(req.Tools, core.WebSearchToolName) {
-					req.Tools = append(req.Tools, t.Spec())
-				}
-			}
-		}
-		if needsExternalFetch {
-			if t, ok := e.tools.Get(core.ReadURLToolName); ok {
-				if !hasToolNamed(req.Tools, core.ReadURLToolName) {
-					req.Tools = append(req.Tools, t.Spec())
-				}
-			}
-		}
-	}
-
-	// Force external search means "do not use provider-native search".
-	// Keep req.Search=true only for providers that must handle native search.
-	if req.ForceExternalSearch && caps.NativeWebSearch {
-		req.Search = false
-	}
-
-	// Keep the provider-visible tool surface aligned with execution policy. This
-	// matters for explicit-empty skill filters and for restrictions activated
-	// between agentic turns.
-	req.Tools = e.FilterAllowedToolSpecs(req.Tools)
+	// 1. Handle external search/fetch tool injection and execution-policy filtering.
+	refusalhandover.ApplySearchTools(&req, caps, handover.InitialSearch, false, handover.BaseTools, e.lookupToolSpec, e.FilterAllowedToolSpecs)
 	ctx = scopeRecallRun(ctx, req, caps)
 	var planner core.ToolSurfacePlanner
 	if req.EnableToolDiscovery {
@@ -123,11 +89,11 @@ func (e *Engine) Stream(ctx context.Context, req core.Request) (_ core.Stream, s
 
 	if req.DebugRaw {
 		debugReq := e.prepareProviderRequestWithContext(stripRecallTools(req), false, true)
-		env.debugRawRequest(req.DebugRaw, e.provider.Name(), e.provider.Credential(), debugReq, "Request")
+		env.debugRawRequest(req.DebugRaw, provider.Name(), provider.Credential(), debugReq, "Request")
 	}
 
 	if e.usesAgenticLoop(ctx, req, caps, planner) {
-		return e.startLoopStream(ctx, req, persistentProvider, done)
+		return e.startLoopStream(ctx, req, provider, persistentProvider, handover, done)
 	}
 
 	// 3. Simple stream (no tools or no provider support for tools). Model output is
@@ -141,13 +107,14 @@ func (e *Engine) Stream(ctx context.Context, req core.Request) (_ core.Stream, s
 	req = stripRecallTools(req)
 	if e.debugLogger != nil {
 		debugReq := e.prepareProviderRequestWithContext(req, false, true)
-		e.debugLogger.LogRequest(e.provider.Name(), req.Model, debugReq)
+		e.debugLogger.LogRequest(provider.Name(), req.Model, debugReq)
 	}
 	stream := newSessionWorkStream(ctx, done, func(ctx context.Context, send corestream.Sender) error {
-		return e.runSimpleScratchpad(ctx, req, send)
+		return e.runSimpleScratchpad(ctx, req, send, simpleScratchpadState{runID: runID, handover: handover})
 	})
-	stream = usagelog.Wrap(stream, e.provider.Name(), req.Model)
+	stream = usagelog.Wrap(stream, provider.Name(), req.Model)
 	stream = e.wrapDebugLoggingStream(stream)
+	stream = &cleanupStream{inner: stream, cleanup: e.cleanupCurrentProviderTurn}
 	stream = &fileTrackingRunStream{inner: stream, start: func() {
 		e.recordFileTrackingRunStart(ctx, req.SessionID, runID)
 	}, complete: func() {
@@ -164,12 +131,12 @@ func (e *Engine) usesAgenticLoop(ctx context.Context, req core.Request, caps cor
 		(caps.ToolCalls && (len(req.Tools) > 0 || planner != nil || e.providerSupportsImmediateInterruption()))
 }
 
-func (e *Engine) startLoopStream(ctx context.Context, req core.Request, provider core.PersistentProvider, done func()) (core.Stream, error) {
+func (e *Engine) startLoopStream(ctx context.Context, req core.Request, provider core.Provider, persistent core.PersistentProvider, handover *refusalhandover.State, done func()) (core.Stream, error) {
 	if req.Persistent != nil {
 		if err := req.Persistent.Claim(); err != nil {
 			return nil, err
 		}
-		resetProviderConversation(e.provider)
+		resetProviderConversation(provider)
 	}
 	e.beginSteeringRun(getMaxTurns(req) > 1)
 	if req.SessionID != "" {
@@ -180,20 +147,14 @@ func (e *Engine) startLoopStream(ctx context.Context, req core.Request, provider
 		// Expire at worker exit, not when a script observation yields or a
 		// cancelling client stops receiving this stream.
 		defer e.endRecallRun(recallRunFrom(ctx))
-		if provider != nil {
-			return e.runPersistent(ctx, req, send, provider.PersistentLocalClock())
+		if persistent != nil {
+			return e.runPersistent(ctx, req, send, persistent.PersistentLocalClock())
 		}
-		return e.runLoop(ctx, req, send)
+		return e.runLoop(ctx, req, send, runLoopState{handover: handover})
 	})
-	stream = usagelog.Wrap(stream, e.provider.Name(), req.Model)
+	stream = usagelog.Wrap(stream, provider.Name(), req.Model)
 	stream = e.wrapDebugLoggingStream(stream)
-
-	// Wrap with per-turn cleanup for providers that materialize temporary
-	// prompt/image files. Conversation-scoped CleanupMCP is not invoked here;
-	// it runs on runtime eviction or server shutdown.
-	if cleaner, ok := e.provider.(ProviderTurnCleaner); ok {
-		stream = &cleanupStream{inner: stream, cleanup: cleaner.CleanupTurn}
-	}
+	stream = &cleanupStream{inner: stream, cleanup: e.cleanupCurrentProviderTurn}
 
 	return stream, nil
 }
@@ -229,24 +190,6 @@ func (s *fileTrackingRunStream) Close() error {
 	err := s.inner.Close()
 	s.finish()
 	return err
-}
-
-func filterExternalSearchTools(tools []core.ToolSpec, keepSearch, keepFetch bool) []core.ToolSpec {
-	filtered := make([]core.ToolSpec, 0, len(tools))
-	for _, tool := range tools {
-		switch tool.Name {
-		case core.WebSearchToolName:
-			if !keepSearch {
-				continue
-			}
-		case core.ReadURLToolName:
-			if !keepFetch {
-				continue
-			}
-		}
-		filtered = append(filtered, tool)
-	}
-	return filtered
 }
 
 // hasToolNamed checks if a tool with the given name exists in the tool list.

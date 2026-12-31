@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/session/activetimedb"
 	"github.com/term-llm/term-llm/internal/session/agentwatch"
 	"github.com/term-llm/term-llm/internal/session/notificationdb"
@@ -61,6 +62,19 @@ func (s *SQLiteStore) FinalizeResponseRun(ctx context.Context, terminal Response
 		return AttentionState{}, ErrResponseRunLeaseLost
 	}
 	finalRev := max(storedFinalRev, terminal.FinalRev)
+	// Covers a run that could not save the outcome of its switch. Failing again
+	// must not keep the run from ending; clients show the switch as unfinished.
+	var settledRev int64
+	switchStatus := core.ModelSwapFailed
+	if terminal.Outcome == ResponseRunCancelled {
+		switchStatus = core.ModelSwapCancelled
+	}
+	if settled, err := s.settleOrphanedSwitchesTx(ctx, tx, sessionID, terminal.ResponseID, switchStatus); err == nil && settled {
+		if settledRev, err = s.bumpTranscriptRevPreservingRedo(ctx, tx, sessionID); err != nil {
+			return AttentionState{}, err
+		}
+		finalRev = max(finalRev, settledRev)
+	}
 	outputCount := max(storedCount, terminal.DurableOutputCount)
 	// With no in-memory sample (for example, a failed reload), credit the
 	// durable checkpoint without replacing it or converting an untimed row.
@@ -146,7 +160,7 @@ func (s *SQLiteStore) FinalizeResponseRun(ctx context.Context, terminal Response
 	if err := notificationdb.InsertCandidateTx(ctx, tx, notification, notificationdb.AttentionState{Changed: attention.Changed, StoreInstanceID: attention.StoreInstanceID, LatestAttentionSeq: attention.LatestAttentionSeq, RunEpoch: attention.RunEpoch}, now); err != nil {
 		return AttentionState{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := s.commitWithOwnTranscriptRev(tx, sessionID, settledRev); err != nil {
 		return AttentionState{}, fmt.Errorf("commit response run finalization: %w", err)
 	}
 	return attention, nil

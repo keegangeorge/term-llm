@@ -116,10 +116,9 @@ func TestResponsesEffortOnlyChangeRetargetsOpenCompatWithoutSwap(t *testing.T) {
 				if !sessionMessagesContainText(messages, "new question") {
 					t.Fatal("inference failure removed the admitted input")
 				}
-				for _, msg := range messages {
-					if _, ok := core.ParseModelSwapMarker(msg.ToLLMMessage()); ok {
-						t.Fatal("effort-only change used model-swap machinery")
-					}
+				_, switches := storedSwitches(t, store, sess.ID)
+				if len(switches) != 1 || switches[0].ToEffort != "xhigh" || switches[0].Status != "succeeded" || switches[0].Strategy != "" {
+					t.Fatalf("effort-only change must record one plain switch, got %+v", switches)
 				}
 			})
 		}
@@ -144,7 +143,7 @@ func TestEffortOnlyChangeDefaultAndAdmission(t *testing.T) {
 	if err != nil || stored.ReasoningEffort != "medium" {
 		t.Fatalf("busy run changed effort: session=%+v err=%v", stored, err)
 	}
-	must.NoErr(t, rt.acceptResponseEffortChange(changeCtx, "another-session"))
+	must.NoErr(t, must.ErrOf(rt.acceptResponseEffortChange(changeCtx, core.Request{SessionID: "another-session"}, false)))
 	_, err = rt.Run(changeCtx, true, false, []core.Message{core.UserText("use provider default")}, core.Request{SessionID: sess.ID})
 	if err == nil {
 		t.Fatal("expected inference failure")

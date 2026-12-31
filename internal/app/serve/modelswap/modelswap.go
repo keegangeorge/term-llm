@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
-	"github.com/term-llm/term-llm/internal/session"
 )
 
 // VisibleOutput reports whether ev is output the user has seen, after which a
@@ -75,7 +74,8 @@ func Stopped(err error) bool {
 // carried-over context the target rejected, which a handover can repair.
 // Cancellation, authentication, rate limits and unknown models are not.
 func FallbackEligible(err error) bool {
-	if err == nil || Stopped(err) {
+	var refused *core.RefusalError
+	if err == nil || Stopped(err) || errors.As(err, &refused) {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
@@ -104,58 +104,16 @@ func CombinedError(naiveErr, retryErr error) error {
 	return fmt.Errorf("model swap naive continuation failed: %v; handover retry failed: %w", naiveErr, retryErr)
 }
 
-// InsertMarker places a switch marker after the latest user message, where
-// live progress renders it: after the submitted input, before the reply. The
-// trigger is the latest user message in both naive and handover histories, so
-// anchoring there never matches an older turn whose prompt was repeated.
-func InsertMarker(history []core.Message, marker core.Message) []core.Message {
-	return insertAfterLatestUser(history, marker, func(m core.Message) core.Role { return m.Role })
-}
-
-// InsertMarkerRow is InsertMarker for stored rows. Rewriting stored rows keeps
-// the turn, timing, compaction-tail and persistence-only parts that a round
-// trip through provider messages would drop.
-func InsertMarkerRow(rows []session.Message, marker session.Message) []session.Message {
-	for i := len(rows) - 1; i >= 0; i-- {
-		if rows[i].Role == core.RoleUser {
-			marker.TurnIndex = rows[i].TurnIndex // the switch belongs to the trigger's turn
-			break
-		}
+// ProgressPayload is the response.model_swap.progress event for a switch.
+func ProgressPayload(stage, message string, marker core.ModelSwapMarker) map[string]any {
+	return map[string]any{
+		"stage":             stage,
+		"message":           message,
+		"previous_provider": marker.FromProvider,
+		"previous_model":    marker.FromModel,
+		"previous_effort":   marker.FromEffort,
+		"target_provider":   marker.ToProvider,
+		"target_model":      marker.ToModel,
+		"target_effort":     marker.ToEffort,
 	}
-	return insertAfterLatestUser(rows, marker, func(m session.Message) core.Role { return m.Role })
-}
-
-// MarkerRows returns the session's stored active context with marker inserted
-// by InsertMarkerRow, ready for an active-context replacement. The caller must
-// hold the session until that write commits.
-func MarkerRows(ctx context.Context, store session.Store, sessionID string, marker session.Message) ([]session.Message, error) {
-	sess, err := store.Get(ctx, sessionID)
-	if err != nil {
-		return nil, fmt.Errorf("load session: %w", err)
-	}
-	if sess == nil {
-		return nil, fmt.Errorf("session %q not found", sessionID)
-	}
-	stored, err := session.LoadActiveMessages(ctx, store, sess)
-	if err != nil {
-		return nil, fmt.Errorf("load active transcript: %w", err)
-	}
-	if len(stored) == 0 {
-		return nil, errors.New("active transcript is empty")
-	}
-	return InsertMarkerRow(stored, marker), nil
-}
-
-func insertAfterLatestUser[T any](items []T, marker T, role func(T) core.Role) []T {
-	insertAt := len(items)
-	for i := len(items) - 1; i >= 0; i-- {
-		if role(items[i]) == core.RoleUser {
-			insertAt = i + 1
-			break
-		}
-	}
-	updated := make([]T, 0, len(items)+1)
-	updated = append(updated, items[:insertAt]...)
-	updated = append(updated, marker)
-	return append(updated, items[insertAt:]...)
 }

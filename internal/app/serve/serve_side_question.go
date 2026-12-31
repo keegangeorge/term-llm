@@ -37,15 +37,17 @@ func (rt *serveRuntime) sideQuestionContextLocked() []core.Message {
 }
 
 func (rt *serveRuntime) configureSideQuestionContext() {
-	rt.sideQuestion.Configure(rt.sideQuestionContextLocked(), rt.providerKey, rt.defaultModel)
+	current := rt.selection()
+	rt.sideQuestion.Configure(rt.sideQuestionContextLocked(), current.Key, current.Model)
 }
 
 func (rt *serveRuntime) updateSideQuestionConfig(req core.Request) {
 	contextMessages := rt.sideQuestionContextLocked()
-	providerKey := rt.providerKey
+	current := rt.selection()
+	providerKey := current.Key
 	model := strings.TrimSpace(req.Model)
 	if model == "" {
-		model = rt.defaultModel
+		model = current.Model
 	}
 	effort := normalizeReasoningEffort(req.ReasoningEffort)
 	model, effort = normalizeProviderModelEffort(providerKey, model, effort)
@@ -65,7 +67,8 @@ func (rt *serveRuntime) updateSideQuestionConfig(req core.Request) {
 // sessions and project configuration by directory, so dropping it would run a
 // side question somewhere else entirely.
 func (rt *serveRuntime) sideQuestionProviderIdentity() runboundary.ProviderContext {
-	identity := runboundary.ProviderContext{ProviderKey: rt.providerKey, Model: rt.defaultModel}
+	current := rt.selection()
+	identity := runboundary.ProviderContext{ProviderKey: current.Key, Model: current.Model}
 	if rt.toolMgr != nil {
 		identity.WorkingDir = strings.TrimSpace(rt.toolMgr.BaseDir())
 	}
@@ -89,7 +92,7 @@ func (rt *serveRuntime) sideQuestionReplayBoundary(messages []core.Message) side
 // boundary, and must only be called when the provider is not streaming.
 func (rt *serveRuntime) captureSideQuestionProvider() runboundary.ProviderContext {
 	captured := rt.sideQuestionProviderIdentity()
-	if exporter, ok := rt.provider.(core.ProviderStateExporter); ok {
+	if exporter, ok := rt.selection().Provider.(core.ProviderStateExporter); ok {
 		if state, exported := exporter.ExportProviderState(); exported {
 			captured.State = state
 		}
@@ -112,7 +115,8 @@ func (rt *serveRuntime) sideQuestionBoundary(messages []core.Message, durableRow
 }
 
 func (rt *serveRuntime) initializeSideQuestionSnapshot(anchor sidequestion.Anchor) {
-	rt.sideQuestion.Initialize(anchor, rt.sideQuestionContextLocked(), rt.providerKey, rt.defaultModel)
+	current := rt.selection()
+	rt.sideQuestion.Initialize(anchor, rt.sideQuestionContextLocked(), current.Key, current.Model)
 }
 
 // refreshSideQuestionSnapshot advances the side-question anchor. Messages,
@@ -121,7 +125,8 @@ func (rt *serveRuntime) initializeSideQuestionSnapshot(anchor sidequestion.Ancho
 // the runtime cannot vouch that the live provider session matches these
 // messages; that only costs the branch path, never correctness.
 func (rt *serveRuntime) refreshSideQuestionSnapshot(anchor sidequestion.Anchor) {
-	rt.sideQuestion.Refresh(anchor, rt.sideQuestionContextLocked(), rt.providerKey, rt.defaultModel)
+	current := rt.selection()
+	rt.sideQuestion.Refresh(anchor, rt.sideQuestionContextLocked(), current.Key, current.Model)
 }
 
 // advanceSideQuestionTranscript republishes the in-flight transcript so a
@@ -158,7 +163,7 @@ type sideQuestionStart = sideweb.Input
 
 func (rt *serveRuntime) startSideQuestion(input sideQuestionStart) (<-chan sideweb.Event, uint64, error) {
 	return rt.sideQuestion.Start(input, sideweb.Host{
-		Compacting: rt.compacting.Load, Active: rt.hasActiveRun, Provider: rt.provider,
+		Compacting: rt.compacting.Load, Active: rt.hasActiveRun, Provider: rt.selection().Provider,
 		NewProvider: rt.sideProviderFactory, Engine: rt.engine, RecordStats: rt.recordHelperStats,
 	})
 }

@@ -66,10 +66,11 @@ func TestBuildPlanJSTools(t *testing.T) {
 		override []string
 		want     []string
 	}{
-		{name: "omitted", want: []string{"board_post", "board_read"}},
-		{name: "null", tools: `, tools: null`, want: []string{"board_post", "board_read"}},
-		{name: "empty", tools: `, tools: []`},
-		{name: "custom", tools: customTools, want: []string{"board_read", "bump"}},
+		{name: "omitted", want: []string{"board_read", "board_post"}},
+		{name: "null", tools: `, tools: null`, want: []string{"board_read", "board_post"}},
+		{name: "empty", tools: `, tools: []`, want: []string{"board_read", "board_post"}},
+		{name: "one board tool", tools: `, tools: ['board_post']`, want: []string{"board_read", "board_post"}},
+		{name: "custom", tools: customTools, want: []string{"board_read", "board_post", "bump"}},
 		{name: "replace", tools: customTools, override: []string{"board_post"}, want: []string{"board_post"}},
 		{name: "select custom", tools: customTools, override: []string{"bump"}, want: []string{"bump"}},
 		{name: "disable", tools: customTools, override: []string{}},
@@ -92,10 +93,6 @@ func TestBuildPlanJSTools(t *testing.T) {
 						t.Errorf("custom tool = %+v, want %+v with retained JS source", def, want)
 					}
 				}
-			}
-			// The contract requires both defaults, not a particular default order.
-			if tc.name == "omitted" || tc.name == "null" {
-				slices.Sort(names)
 			}
 			if !slices.Equal(names, tc.want) {
 				t.Errorf("tools = %v, want %v", names, tc.want)

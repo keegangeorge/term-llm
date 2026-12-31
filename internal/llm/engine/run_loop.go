@@ -8,6 +8,7 @@ import (
 
 	"github.com/term-llm/term-llm/internal/llm/core"
 	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
+	"github.com/term-llm/term-llm/internal/llm/engine/refusalhandover"
 
 	"github.com/term-llm/term-llm/internal/llm/engine/swarmcommand"
 	internalreasoning "github.com/term-llm/term-llm/internal/reasoning"
@@ -15,7 +16,29 @@ import (
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
 )
 
-func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.Sender) (returnErr error) {
+type runLoopState struct {
+	runID              string
+	modelSwitchOrdinal int
+	handover           *refusalhandover.State
+}
+
+func (e *Engine) ensureLoopToolRun(ctx context.Context, sessionID, existingRunID string) (string, func()) {
+	if existingRunID != "" {
+		return existingRunID, func() {}
+	}
+	runID := e.beginToolRun()
+	e.recordFileTrackingRunStart(ctx, sessionID, runID)
+	return runID, func() {
+		e.recordFileTrackingRunComplete(ctx, sessionID, runID)
+		e.endToolRun(runID)
+	}
+}
+
+func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.Sender, states ...runLoopState) (returnErr error) {
+	var loopState runLoopState
+	if len(states) > 0 {
+		loopState = states[0]
+	}
 	ctx = scopeEngineToolContext(core.ScopeClientToolRunner(ctx, req.Tools))
 	syncBridgeCtx, cancelSyncBridges := context.WithCancel(ctx)
 	defer cancelSyncBridges()
@@ -23,16 +46,7 @@ func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.
 	if req.Ephemeral || (task != nil && !task.Claim(e)) {
 		task = nil
 	}
-	if task != nil && e.provider.Capabilities().InlineToolLoop {
-		if flusher, ok := e.provider.(interface{ RequestReloadFlush() }); ok {
-			task.OnRequest(func() {
-				if task.Pending() {
-					flusher.RequestReloadFlush()
-				}
-			})
-			defer task.OnRequest(nil)
-		}
-	}
+	defer e.registerInlineReloadFlush(task)()
 	defer task.Release(e)
 	ctx, finishStep := task.Step(ctx)
 	defer finishStep()
@@ -44,6 +58,9 @@ func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.
 	if resume != nil {
 		nextTurn = resume.Turn
 		baseMessageCount = resume.BaseMessageCount
+	}
+	if loopState.handover != nil {
+		loopState.handover.BaseMessageCount = &baseMessageCount
 	}
 	// An opted-in Persistent turn accepts user steering, not an automatic
 	// follow-up after the provider stops.
@@ -66,7 +83,7 @@ func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.
 		if returnErr == nil || errors.As(returnErr, &alreadySuspended) {
 			return
 		}
-		if task.Pending() && interruptedForRestart(ctx) && !e.provider.Capabilities().InlineToolLoop {
+		if task.Pending() && interruptedForRestart(ctx) && !e.currentProvider().Capabilities().InlineToolLoop {
 			if req.Persistent != nil {
 				returnErr = core.ErrPersistentRestart
 				return
@@ -86,13 +103,9 @@ func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.
 	}()
 	ctx = env.withRunContext(ctx)
 	defer e.markSteeringRunNonConsuming()
-	runID := e.beginToolRun()
-	modelSwitchOrdinal := 0
-	e.recordFileTrackingRunStart(ctx, req.SessionID, runID)
-	defer func() {
-		e.recordFileTrackingRunComplete(ctx, req.SessionID, runID)
-		e.endToolRun(runID)
-	}()
+	runID, cleanupRun := e.ensureLoopToolRun(ctx, req.SessionID, loopState.runID)
+	defer cleanupRun()
+	modelSwitchOrdinal := loopState.modelSwitchOrdinal
 	ctx = core.ContextWithToolRunID(ctx, runID)
 	// Bridge tools intentionally outlive restart step cancellation, but must
 	// carry the same tracking identity as ordinary engine-managed tools.
@@ -103,12 +116,13 @@ func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.
 	}
 	if planner != nil {
 		defer planner.EndRun(runID)
-		resetReason, err := planner.BeginRun(ctx, e.provider, &req, runID)
+		p := e.currentProvider()
+		resetReason, err := planner.BeginRun(ctx, p, &req, runID)
 		if err != nil {
 			return fmt.Errorf("prepare tool discovery: %w", err)
 		}
 		if resetReason != "" {
-			resetProviderConversation(e.provider)
+			resetProviderConversation(p)
 			runtimeoutput.Debug("reset provider conversation for tool-surface change", "reason", resetReason, "session_id", req.SessionID)
 		}
 	}
@@ -128,7 +142,6 @@ func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.
 	turnCallback := e.getTurnCallback()
 	responseCallback := e.getResponseCallback()
 	snapshotCallback := e.getSnapshotCallback()
-	usageCheckpoint := e.usageCheckpointCallback()
 	if task != nil {
 		if persist := turnCallback; persist != nil {
 			turnCallback = func(ctx context.Context, turn int, messages []core.Message, metrics core.TurnMetrics) error {
@@ -212,9 +225,9 @@ func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.
 			ctx: ctx, req: &req, send: send, syncBridgeCtx: syncBridgeCtx, task: task,
 			checkpointErr: &checkpointErr, baseMessageCount: baseMessageCount, maxTurns: maxTurns,
 			planner: planner, runID: runID, modelSwitchOrdinal: &modelSwitchOrdinal,
-			originalToolChoice: originalToolChoice, originalTools: &originalTools, forcedChoice: &forcedChoice,
+			originalToolChoice: &originalToolChoice, originalTools: &originalTools, forcedChoice: &forcedChoice,
 			turnCallback: turnCallback, responseCallback: responseCallback, snapshotCallback: snapshotCallback,
-			usageCheckpoint: usageCheckpoint, swarm: &swarm,
+			swarm: &swarm, handover: loopState.handover,
 			compaction: compaction, recoveredToolWork: &recoveredToolWork, recoveredToolCalls: &recoveredToolCalls,
 			recoveredAtMessageCount: &recoveredAtMessageCount, recoveryPriorErr: &recoveryPriorErr,
 			uncommittedStreamRetries: &uncommittedStreamRetries, uncommittedPriorErr: &uncommittedPriorErr,
@@ -228,6 +241,7 @@ func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.
 		}
 		if errors.Is(turnErr, errEngineTurnAdvance) {
 			req.SwarmModel = "" // Only uncommitted retries can still launch.
+			loopState.handover.MarkSearchSpent()
 			replayFollowup = errors.Is(turnErr, errEngineReplayFollowup)
 			continue
 		}

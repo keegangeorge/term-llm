@@ -2103,11 +2103,12 @@ test('infinitely loads older transcript turns and preserves the visible row', as
   await expect(page.getByText('History message 199', { exact: true })).toBeVisible();
   expect(pages).toHaveLength(0);
   const viewport = page.locator('#chatScroll');
-  const anchor = page.locator('[data-message-id="srv_seq_182"]');
-  const initialTop = await viewport.evaluate((element) => {
+  const selector = '[data-durable-id="183"]';
+  const anchor = page.locator(selector);
+  const initialTop = await viewport.evaluate((element, selector) => {
     element.scrollTop = 0;
-    return element.querySelector('[data-message-id="srv_seq_182"]')!.getBoundingClientRect().top;
-  });
+    return element.querySelector(selector)!.getBoundingClientRect().top;
+  }, selector);
   await expect(page.getByText('History message 164', { exact: true })).toBeAttached();
   await expect
     .poll(async () => Math.abs((await anchor.boundingBox())!.y - initialTop))

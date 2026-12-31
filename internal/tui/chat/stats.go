@@ -298,13 +298,17 @@ func (m *Model) recordDurableModelUsage(ctx context.Context, sessionID, model st
 // when the aggregate update lands, so the breakdown never claims usage the
 // totals do not have.
 func (m *Model) recordDurableTurnUsage(ctx context.Context, sessionID string, u core.Usage, toolCalls int) {
+	m.recordDurableTurnUsageForModel(ctx, sessionID, m.statsUsageModel(), u, toolCalls)
+}
+
+func (m *Model) recordDurableTurnUsageForModel(ctx context.Context, sessionID, model string, u core.Usage, toolCalls int) {
 	if m.store == nil {
 		return
 	}
 	if err := m.store.UpdateMetrics(ctx, sessionID, 1, toolCalls, u.InputTokens, u.OutputTokens, u.CachedInputTokens, u.CacheWriteTokens); err != nil {
 		return
 	}
-	m.recordDurableModelUsage(ctx, sessionID, m.statsUsageModel(), session.ModelUsageMain, u, 1, toolCalls)
+	m.recordDurableModelUsage(ctx, sessionID, model, session.ModelUsageMain, u, 1, toolCalls)
 }
 
 type compactionAppliedMsg struct {

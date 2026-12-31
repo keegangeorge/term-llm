@@ -20,7 +20,7 @@ const board: SwarmBoardSummary = {
 const posts = [
   {
     id: 1,
-    from: 'w01',
+    from: 'integrator',
     agent: 'developer',
     message: 'I’ll own discovery.\nUse the shared <strong>definition index</strong>.',
     created_at: board.started_at + 1000,
@@ -103,7 +103,9 @@ describe('ActivitySheet swarm boards', () => {
     expect(items).toHaveLength(posts.length);
     for (const [index, post] of posts.entries()) {
       const item = items[index];
-      expect(within(item).getByText(post.from)).toBeVisible();
+      const worker = within(item).getByText(post.from);
+      expect(worker).toBeVisible();
+      expect(worker.dataset.tone).toMatch(/^[0-3]$/);
       expect(within(item).getByText(post.agent)).toBeVisible();
       expect(item.querySelector('time')).toHaveAttribute(
         'datetime',

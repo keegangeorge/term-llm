@@ -28,6 +28,18 @@ func TestParseSpawnAgentResult(t *testing.T) {
 			content: `{"agent_name":"dev","error":"cancelled","type":"CANCELLED_BY_USER","cancelled_by_user":true}`,
 			want:    SpawnAgentResult{AgentName: "dev", Error: "cancelled", Type: string(ErrCancelledByUser), CancelledByUser: true},
 		},
+		{
+			name:    "model handover",
+			content: `{"agent_name":"dev","output":"ok","configured_model":"chatgpt:gpt-6.2-sol","model_handover":{"from_provider":"chatgpt","from_model":"gpt-6.2-sol","to_provider":"claude-bin","to_model":"opus-max","refusal":{"type":"cyber","code":"cyber_policy"}}}`,
+			want: SpawnAgentResult{
+				AgentName: "dev", Output: "ok", ConfiguredModel: "chatgpt:gpt-6.2-sol",
+				ModelHandover: &ModelHandover{
+					FromProvider: "chatgpt", FromModel: "gpt-6.2-sol",
+					ToProvider: "claude-bin", ToModel: "opus-max",
+					Refusal: &ModelHandoverRefusal{Type: "cyber", Code: "cyber_policy"},
+				},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

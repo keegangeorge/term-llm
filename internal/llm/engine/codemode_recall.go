@@ -36,7 +36,7 @@ func (e *Engine) prepareCodeRecallAdmission(ctx context.Context, call core.ToolC
 		if !run.allows(ctx, recallToolBit(name)) {
 			continue
 		}
-		tool, generation, ok := e.tools.codeModeExecutionBinding(name)
+		tool, generation, ok := e.tools.ExecutionBinding(name)
 		if !ok || !e.codeModeExposure(name, tool).Allowed {
 			continue
 		}

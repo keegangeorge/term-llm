@@ -611,7 +611,7 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 	}
 	model := llmReq.Model
 	if model == "" {
-		model = runtime.defaultModel
+		model = runtime.selection().Model
 	}
 	created := time.Now().Unix()
 

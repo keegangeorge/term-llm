@@ -3,6 +3,7 @@ package swarm
 import (
 	"context"
 	"fmt"
+	"slices"
 )
 
 // Execute runs a validated plan with at most concurrency active workers (zero
@@ -82,4 +83,9 @@ func executeMember(ctx context.Context, env Env, plan Plan, member Member, worke
 	result.ID, result.Agent = member.ID, member.Agent
 	announceExit(env.Board, result)
 	return result
+}
+
+// postingEnabled is false only when the CLI's tool override leaves out board_post.
+func (p Plan) postingEnabled() bool {
+	return slices.ContainsFunc(p.Tools, func(tool Definition) bool { return tool.Name == "board_post" })
 }

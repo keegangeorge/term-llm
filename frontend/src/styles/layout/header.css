@@ -46,6 +46,15 @@
   margin-left: auto;
 }
 
+.header-model {
+  max-width: min(18ch, 25cqi);
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .header-extensions {
   display: flex;
   align-items: center;

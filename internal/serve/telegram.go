@@ -606,8 +606,11 @@ type telegramSession struct {
 	mu                         sync.Mutex
 	activityMu                 sync.Mutex // protects lastActivity without blocking behind an active stream
 	runtime                    *SessionRuntime
-	history                    []core.Message // full transcript for persistence/reconciliation
-	activeHistory              []core.Message // non-nil after compaction; provider context only
+	history                    []core.Message            // full transcript for persistence/reconciliation
+	activeHistory              []core.Message            // non-nil after compaction; provider context only
+	replayBoundary             int                       // history prefix count from before a cross-provider refusal handover
+	reasoningEffort            string                    // active reasoning effort after an in-session refusal handover
+	handoverSelection          *TelegramSessionSelection // sticky provider/model after a refusal handover
 	systemPromptPersisted      bool
 	conversationStartPersisted bool
 	runtimeStale               atomic.Bool // a detached runner may still own runtime; reset before reuse
@@ -704,13 +707,19 @@ func (m *telegramSessionMgr) getOrCreate(ctx context.Context, chatID int64) (*te
 	saved, restoring := m.restored[chatID]
 	m.mu.Unlock()
 
-	created, err := m.newSession(ctx, chatID)
+	sessionCtx := ctx
+	if restoring && saved.HandoverSelection != nil {
+		sessionCtx = withTelegramReloadSelection(ctx, saved)
+	}
+	created, err := m.newSession(sessionCtx, chatID)
 	if err != nil {
 		return nil, err
 	}
 
 	if restoring {
 		created.restoreReloadChat(saved)
+	} else if sel, ok := TelegramSessionSelectionFromContext(sessionCtx); ok {
+		created.handoverSelection = &sel
 	}
 	m.mu.Lock()
 	if existing, ok := m.sessions[chatID]; ok {
@@ -746,6 +755,7 @@ func (m *telegramSessionMgr) resetSessionIfCurrent(ctx context.Context, chatID i
 		return current, false, nil
 	}
 	m.sessions[chatID] = created
+	delete(m.restored, chatID)
 	m.persistSession(ctx, created)
 	m.mu.Unlock()
 
@@ -1142,9 +1152,10 @@ func (m *telegramSessionMgr) runStoreOpWithoutCancel(ctx context.Context, sessio
 }
 
 type telegramStoreOp struct {
-	ctx context.Context
-	op  string
-	fn  func(context.Context) error
+	ctx   context.Context
+	op    string
+	fn    func(context.Context) error
+	errCh chan error // non-nil for synchronous barrier ops
 }
 
 type telegramStoreOpQueue struct {
@@ -1176,6 +1187,10 @@ func newTelegramStoreOpQueue(mgr *telegramSessionMgr, sessionID string) *telegra
 func (q *telegramStoreOpQueue) run() {
 	defer close(q.done)
 	for op := range q.ops {
+		if op.errCh != nil {
+			op.errCh <- q.runSyncOp(op)
+			continue
+		}
 		if q.isDegraded() {
 			continue
 		}
@@ -1750,7 +1765,7 @@ func launchTelegramStreamConsumerWithCoordinator(coordinator *restart.Coordinato
 
 func applyTelegramStreamActivity(sess *telegramSession, event core.Event, proseLen int) bool {
 	switch event.Type {
-	case core.EventTextDelta:
+	case core.EventTextDelta, core.EventAttemptDiscard:
 		sess.streamProseLen.Store(int64(proseLen))
 	case core.EventToolExecStart:
 		sess.streamToolCnt.Add(1)
@@ -1842,18 +1857,6 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 		activeCacheRoutingID = result.EnsureCacheRoutingID()
 		return nil
 	}
-	updateActiveHistory := func(fallback string) {
-		producedMu.Lock()
-		defer producedMu.Unlock()
-		if activeHistory == nil {
-			return
-		}
-		sess.activeHistory = append(append([]core.Message{}, activeHistory...), produced[activeProducedStart:]...)
-		sess.setActiveCacheRoutingID(activeCacheRoutingID)
-		if fallback != "" {
-			sess.activeHistory = append(sess.activeHistory, core.AssistantText(fallback))
-		}
-	}
 	var continuation *core.Continuation
 	if resume != nil {
 		continuation = resume.Engine
@@ -1868,6 +1871,17 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 			defer cancel()
 			callbackStoreQueue.closeAndWait(drainCtx)
 		}()
+	}
+	handover := newTelegramTurnHandoverState(m, sess, sessionID, callbackStoreQueue, &producedMu, &produced, resume)
+	runtimeSwitchCB := handover.runtimeSwitchCallback()
+	updateActiveHistory := func(fallback string) {
+		producedMu.Lock()
+		defer producedMu.Unlock()
+		if activeHistory == nil {
+			return
+		}
+		sess.activeHistory = handover.buildActiveHistoryLocked(activeHistory, produced, activeProducedStart, fallback)
+		sess.setActiveCacheRoutingID(activeCacheRoutingID)
 	}
 	drainCallbackStoreQueue := func() bool {
 		if callbackStoreQueue == nil {
@@ -1904,6 +1918,7 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 		produced = append(produced, msgs...)
 		turnMetrics.ToolCalls += metrics.ToolCalls
 		turnMetrics.AddUsage(metrics.Usage())
+		handover.recordTurnUsageLocked(metrics)
 		turnCount++
 		assistantCapturedForTurnCB = false
 		producedMu.Unlock()
@@ -1918,6 +1933,8 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 		return nil
 	}
 	if m.settings.Runner == nil {
+		sess.runtime.Engine.SetRuntimeSwitchCallback(runtimeSwitchCB)
+		defer sess.runtime.Engine.SetRuntimeSwitchCallback(nil)
 		sess.runtime.Engine.SetResponseCompletedCallback(responseCompletedCB)
 		defer sess.runtime.Engine.SetResponseCompletedCallback(nil)
 		sess.runtime.Engine.SetTurnCompletedCallback(turnCompletedCB)
@@ -1938,14 +1955,18 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 		streamToken := reply.token
 		search := m.settings.Search
 		forceExternalSearch := m.settings.ForceExternalSearch
+		reqProvider, reqModel := telegramRunnerProviderModel(sess.runtime)
+		reqEngine, reqProviderInstance := sess.runtime.Engine, sess.runtime.Provider
 		_ = startTelegramRunnerWithCoordinator(restart.Default, streamCtx, pipe, done, func(streamCtx context.Context) error {
 			_, runErr := m.settings.Runner.Run(streamCtx, runpkg.Request{
 				Platform:                  runpkg.PlatformTelegram,
 				Continuation:              continuation,
 				AgentName:                 m.settings.Agent,
 				Messages:                  messages,
-				Engine:                    sess.runtime.Engine,
-				ProviderInstance:          sess.runtime.Provider,
+				Engine:                    reqEngine,
+				ProviderInstance:          reqProviderInstance,
+				Provider:                  reqProvider,
+				Model:                     reqModel,
 				SessionID:                 sessionID,
 				CacheRoutingID:            cacheRoutingID,
 				DeferSession:              true,
@@ -1958,6 +1979,7 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 				Debug:                     m.settings.Debug,
 				DebugRaw:                  m.settings.DebugRaw,
 				ForceExternalSearch:       &forceExternalSearch,
+				OnRuntimeSwitch:           runtimeSwitchCB,
 				OnResponseCompleted:       responseCompletedCB,
 				OnTurnCompleted:           turnCompletedCB,
 				OnCompaction:              compactionCB,
@@ -1981,6 +2003,8 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 	} else {
 		req := core.Request{
 			Resume:              continuation,
+			Model:               sess.runtime.ModelName,
+			ReasoningEffort:     sess.reasoningEffort,
 			SessionID:           sessionID,
 			CacheRoutingID:      cacheRoutingID,
 			Messages:            messages,
@@ -2024,6 +2048,8 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 	}
 
 	events := newTelegramEventAccumulator(resume)
+	noticePing := make(chan struct{}, 1)
+	events.configureRefusalNotices(handover.fallbackProvider, noticePing)
 	var (
 		lastEventPing    = make(chan struct{}, 1)
 		watchdogTimedOut atomic.Bool
@@ -2086,6 +2112,7 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 			activeFallback = partial
 		}
 		updateActiveHistory(activeFallback)
+		handover.applyReplayBoundary(len(sess.history), resume == nil)
 		sess.history = newHistory
 		sess.activityMu.Lock()
 		sess.lastActivity = time.Now()
@@ -2098,7 +2125,8 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 
 	finalizer := telegramReplyFinalizer{
 		manager: m, bot: bot, sess: sess, chatID: chatID, user: userMsg, resume: resume,
-		events: events, presentation: presentation, producedMu: &producedMu, produced: &produced,
+		events: events, presentation: presentation, handover: handover, noticePing: noticePing,
+		producedMu: &producedMu, produced: &produced,
 		metrics: &turnMetrics, turnCount: &turnCount, callbackStoreQueue: callbackStoreQueue,
 		drainCallbackStoreQueue: drainCallbackStoreQueue, updateActiveHistory: updateActiveHistory,
 		salvagePartialHistory: salvagePartialHistory, stopStreamWithCleanupTimeout: reply.stopWithTimeout,

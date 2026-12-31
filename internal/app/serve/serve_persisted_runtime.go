@@ -17,18 +17,14 @@ type persistedRuntimeModel struct {
 }
 
 func resolvePersistedRuntimeModel(rt *serveRuntime, clientModel, clientEffort, mode string, writeMode bool) persistedRuntimeModel {
-	key := strings.TrimSpace(rt.providerKey)
-	name := key
-	if rt.provider != nil {
-		if displayName := strings.TrimSpace(rt.provider.Name()); displayName != "" {
-			name = displayName
-		}
-	}
+	selected := rt.selection()
+	key := strings.TrimSpace(selected.Key)
+	name := selected.DisplayName(key)
 	// Persist the client's first-message choice, using the runtime default only
 	// when no model was requested.
 	model := strings.TrimSpace(clientModel)
 	if model == "" {
-		model = strings.TrimSpace(rt.defaultModel)
+		model = strings.TrimSpace(selected.Model)
 	}
 	model, effort := normalizeProviderModelEffort(key, model, strings.TrimSpace(clientEffort))
 	mode = strings.ToLower(strings.TrimSpace(mode))

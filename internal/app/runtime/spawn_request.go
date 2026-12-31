@@ -35,6 +35,7 @@ func SpawnRequest(agentName, prompt string, depth int, callID string, opts tools
 func SpawnResult(result runpkg.ChildRunResult) tools.SpawnAgentRunResult {
 	return tools.SpawnAgentRunResult{
 		Output:                  result.Output,
+		ModelHandover:           result.ModelHandover,
 		SessionID:               result.ChildSessionID,
 		Interventions:           result.Interventions,
 		InterventionDisposition: result.InterventionDisposition,

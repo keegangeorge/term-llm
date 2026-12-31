@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,6 +17,10 @@ import (
 	"github.com/term-llm/term-llm/internal/mediatype"
 	"github.com/term-llm/term-llm/internal/terminaltext"
 )
+
+type telegramClosedMessage struct {
+	ID, Start int
+}
 
 // telegramPresentation owns the message window and send/edit policy for one
 // reply. Stream/session lifecycle, persistence, timers, and cancellation remain
@@ -27,6 +32,9 @@ type telegramPresentation struct {
 	currentMsgID           int
 	msgStart               int // byte offset in the accumulated text
 	needNewMsg             bool
+	closed                 []telegramClosedMessage
+	closedText             string
+	spareIDs               []int // rewound messages, next to reuse at the end
 	lastSentContent        string
 	lastEditTime           time.Time
 	lastSuccessfulEditTime time.Time
@@ -42,20 +50,100 @@ func newTelegramPresentation(bot botSender, chatID int64, messageID int, resume 
 	}
 	p := &telegramPresentation{bot: bot, chatID: chatID, editInterval: editInterval, currentMsgID: messageID, lastVisibleChange: time.Now(), streamStart: time.Now(), spinChars: []rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")}
 	if resume != nil {
-		p.msgStart = resume.MessageStart
+		p.msgStart = min(max(resume.MessageStart, 0), len(resume.Text))
+		p.closedText = resume.Text[:p.msgStart]
+		p.closed = slices.Clone(resume.ClosedMessages)
+		p.spareIDs = slices.Clone(resume.SpareMessageIDs)
 		p.needNewMsg = resume.NeedNewMessage
 	}
 	return p
 }
 
-func (p *telegramPresentation) checkpoint() (messageID, messageStart int, needNew bool) {
-	return p.currentMsgID, p.msgStart, p.needNewMsg
+func (p *telegramPresentation) checkpoint(saved *telegramContinuation) {
+	// DiscardPartial can replace the snapshot with committed text at suspension.
+	p.remaining(saved.Text)
+	saved.MessageID, saved.MessageStart, saved.NeedNewMessage = p.currentMsgID, p.msgStart, p.needNewMsg
+	saved.ClosedMessages = slices.Clone(p.closed)
+	saved.SpareMessageIDs = slices.Clone(p.spareIDs)
 }
+
+func (p *telegramPresentation) closeChunk(full string, split int) {
+	p.closed = append(p.closed, telegramClosedMessage{ID: p.currentMsgID, Start: p.msgStart})
+	p.msgStart += split
+	p.closedText = full[:p.msgStart]
+	p.needNewMsg = true
+}
+
+// Ticks can coalesce a discard and a longer replacement. Only messages whose
+// entire raw prefix still matches are closed; reuse the rest in send order.
 func (p *telegramPresentation) remaining(full string) string {
-	if p.msgStart < len(full) {
-		return full[p.msgStart:]
+	for !strings.HasPrefix(full, p.closedText) {
+		if len(p.closed) == 0 {
+			// Legacy checkpoints have no IDs for the delivered prefix.
+			// Re-send the answer rather than slicing at an obsolete boundary.
+			p.msgStart, p.closedText = 0, ""
+			break
+		}
+		i := len(p.closed) - 1
+		old := p.closed[i]
+		p.closed = p.closed[:i]
+		if !p.needNewMsg {
+			p.spareIDs = append(p.spareIDs, p.currentMsgID)
+		}
+		p.useMessage(old.ID)
+		p.msgStart = old.Start
+		p.closedText = p.closedText[:p.msgStart]
 	}
-	return ""
+	return full[p.msgStart:]
+}
+
+func (p *telegramPresentation) useMessage(id int) {
+	p.currentMsgID = id
+	p.lastSentContent = ""
+	p.lastEditTime = time.Time{}
+	p.lastVisibleChange = time.Now()
+	p.needNewMsg = false
+}
+
+func (p *telegramPresentation) useAvailableMessage() bool {
+	if p.needNewMsg && len(p.spareIDs) > 0 {
+		i := len(p.spareIDs) - 1
+		p.useMessage(p.spareIDs[i])
+		p.spareIDs = p.spareIDs[:i]
+	}
+	return !p.needNewMsg
+}
+
+// Retract unused windows only after delivering the replacement. Keep failed
+// edits pending, and never let a retraction update the active edit cache.
+func (p *telegramPresentation) retractSpare(send func(tgbotapi.Chattable) (tgbotapi.Message, error)) error {
+	for len(p.spareIDs) > 0 {
+		id := p.spareIDs[0]
+		edit := tgbotapi.NewEditMessageText(p.chatID, id, "(draft discarded)")
+		_, err := send(edit)
+		if err != nil && !telegramEditUnchanged(err) {
+			return fmt.Errorf("retract draft message %d: %w", id, err)
+		}
+		p.spareIDs = p.spareIDs[1:]
+		p.lastSuccessfulEditTime = time.Now()
+	}
+	return nil
+}
+
+func (p *telegramPresentation) sendNotice(text string) {
+	text = terminaltext.SanitizeSingleLine(strings.TrimSpace(text))
+	if text == "" || p == nil || p.bot == nil {
+		return
+	}
+	if _, err := p.bot.Send(tgbotapi.NewMessage(p.chatID, text)); err != nil {
+		log.Printf("[telegram] failed to send notice (chat %d): %v", p.chatID, err)
+	}
+}
+
+// A reused window may already contain this chunk, even after a preceding
+// chunk changed. Telegram reports an identical edit as a 400 rather than 200.
+func telegramEditUnchanged(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "message is not modified")
 }
 
 func (p *telegramPresentation) sendEdit(msgID int, content string, force bool) bool {
@@ -68,7 +156,7 @@ func (p *telegramPresentation) sendEdit(msgID int, content string, force bool) b
 	}
 	edit := tgbotapi.NewEditMessageText(p.chatID, msgID, mdToTelegramHTML(content))
 	edit.ParseMode = tgbotapi.ModeHTML
-	if _, err := p.bot.Send(edit); err != nil {
+	if _, err := p.bot.Send(edit); err != nil && !telegramEditUnchanged(err) {
 		if strings.Contains(err.Error(), "429") || strings.Contains(err.Error(), "Too Many Requests") {
 			log.Printf("[telegram] edit rate limited (chat %d): %v", p.chatID, err)
 		}
@@ -84,7 +172,7 @@ func (p *telegramPresentation) sendEdit(msgID int, content string, force bool) b
 	return true
 }
 func (p *telegramPresentation) ensureCurrentMessage() bool {
-	if !p.needNewMsg {
+	if p.useAvailableMessage() {
 		return true
 	}
 	msg, err := p.bot.Send(tgbotapi.NewMessage(p.chatID, "⏳"))
@@ -92,14 +180,10 @@ func (p *telegramPresentation) ensureCurrentMessage() bool {
 		log.Printf("[telegram] failed to send continuation placeholder (chat %d): %v", p.chatID, err)
 		return false
 	}
-	p.currentMsgID = msg.MessageID
-	p.lastSentContent = ""
-	p.lastEditTime = time.Time{}
-	p.lastVisibleChange = time.Now()
-	p.needNewMsg = false
+	p.useMessage(msg.MessageID)
 	return true
 }
-func (p *telegramPresentation) sendProseChunks(prose string, force bool) (string, bool) {
+func (p *telegramPresentation) sendProseChunks(full, prose string, force bool) (string, bool) {
 	for utf8.RuneCountInString(prose) > telegramMaxMessageLen {
 		if !p.ensureCurrentMessage() {
 			return prose, false
@@ -108,26 +192,19 @@ func (p *telegramPresentation) sendProseChunks(prose string, force bool) (string
 		if !p.sendEdit(p.currentMsgID, chunk, force) {
 			return prose, false
 		}
-		p.msgStart += split
+		p.closeChunk(full, split)
 		prose = prose[split:]
-		p.needNewMsg = true
 	}
 	return prose, true
 }
 func (p *telegramPresentation) renderTick(full, toolDisplay, phase string) {
 	prose := p.remaining(full)
 	force := time.Since(p.lastVisibleChange) >= 12*time.Second
-	if prose == "" && toolDisplay == "" && phase == "" {
-		if !force {
-			return
-		}
-		spin := string(p.spinChars[p.spinIdx%len(p.spinChars)])
-		p.spinIdx++
-		p.sendEdit(p.currentMsgID, buildHeartbeatSegment("", toolDisplay, phase, spin, time.Since(p.streamStart)), true)
+	if !force && prose == "" && toolDisplay == "" && phase == "" && len(p.spareIDs) == 0 {
 		return
 	}
 	var ok bool
-	prose, ok = p.sendProseChunks(prose, false)
+	prose, ok = p.sendProseChunks(full, prose, false)
 	if !ok {
 		return
 	}
@@ -137,8 +214,8 @@ func (p *telegramPresentation) renderTick(full, toolDisplay, phase string) {
 		p.spinIdx++
 		rendered = buildHeartbeatSegment(prose, toolDisplay, phase, spin, time.Since(p.streamStart))
 	}
-	if p.ensureCurrentMessage() {
-		p.sendEdit(p.currentMsgID, rendered, force)
+	if p.ensureCurrentMessage() && p.sendEdit(p.currentMsgID, rendered, force) {
+		_ = p.retractSpare(p.bot.Send)
 	}
 }
 func waitForTelegramDelivery(ctx context.Context, delay time.Duration) error {
@@ -191,7 +268,7 @@ func (p *telegramPresentation) sendFinalEdit(ctx context.Context, content string
 	}
 	edit := tgbotapi.NewEditMessageText(p.chatID, p.currentMsgID, mdToTelegramHTML(content))
 	edit.ParseMode = tgbotapi.ModeHTML
-	if _, err := p.sendFinal(ctx, edit); err != nil {
+	if _, err := p.sendFinal(ctx, edit); err != nil && !telegramEditUnchanged(err) {
 		return err
 	}
 	changed := content != p.lastSentContent
@@ -204,21 +281,17 @@ func (p *telegramPresentation) sendFinalEdit(ctx context.Context, content string
 	return nil
 }
 func (p *telegramPresentation) ensureFinalCurrentMessage(ctx context.Context) error {
-	if !p.needNewMsg {
+	if p.useAvailableMessage() {
 		return nil
 	}
 	msg, err := p.sendFinal(ctx, tgbotapi.NewMessage(p.chatID, "⏳"))
 	if err != nil {
 		return fmt.Errorf("send continuation placeholder: %w", err)
 	}
-	p.currentMsgID = msg.MessageID
-	p.lastSentContent = ""
-	p.lastEditTime = time.Time{}
-	p.lastVisibleChange = time.Now()
-	p.needNewMsg = false
+	p.useMessage(msg.MessageID)
 	return nil
 }
-func (p *telegramPresentation) sendFinalProseChunks(ctx context.Context, prose string) (string, error) {
+func (p *telegramPresentation) sendFinalProseChunks(ctx context.Context, full, prose string) (string, error) {
 	for utf8.RuneCountInString(prose) > telegramMaxMessageLen {
 		if err := p.ensureFinalCurrentMessage(ctx); err != nil {
 			return prose, err
@@ -227,25 +300,24 @@ func (p *telegramPresentation) sendFinalProseChunks(ctx context.Context, prose s
 		if err := p.sendFinalEdit(ctx, chunk); err != nil {
 			return prose, err
 		}
-		p.msgStart += split
+		p.closeChunk(full, split)
 		prose = prose[split:]
-		p.needNewMsg = true
 	}
 	return prose, nil
 }
 func (p *telegramPresentation) renderInterrupted(partial string) {
-	display := p.remaining(partial)
+	display, ok := p.sendProseChunks(partial, p.remaining(partial), true)
+	if !ok {
+		return
+	}
 	if display == "" {
 		display = "(interrupted)"
 	} else {
 		display += "\n\n_(interrupted)_"
 	}
-	if p.needNewMsg {
-		if msg, err := p.bot.Send(tgbotapi.NewMessage(p.chatID, "⏳")); err == nil {
-			p.currentMsgID = msg.MessageID
-		}
+	if p.ensureCurrentMessage() && p.sendEdit(p.currentMsgID, display, true) {
+		_ = p.retractSpare(p.bot.Send)
 	}
-	p.sendEdit(p.currentMsgID, display, true)
 }
 func (p *telegramPresentation) deliverMedia(images []string, mediaItems []core.MediaArtifact) {
 	for _, path := range images {
@@ -426,24 +498,29 @@ func telegramArtifactFilename(media core.MediaArtifact) string {
 }
 
 func (p *telegramPresentation) finalizeText(ctx context.Context, full string, toolsRan bool) error {
-	prose := telegramMediaMarkdownPattern.ReplaceAllString(p.remaining(full), "$1")
+	prose := p.remaining(full)
+	if full == "" {
+		prose = "(no response)"
+		if toolsRan {
+			prose = "(done)"
+		}
+	}
 	if prose != "" {
 		var err error
-		prose, err = p.sendFinalProseChunks(ctx, prose)
+		prose, err = p.sendFinalProseChunks(ctx, full, prose)
 		if err != nil {
 			return err
 		}
 		if err = p.ensureFinalCurrentMessage(ctx); err != nil {
 			return err
 		}
-		return p.sendFinalEdit(ctx, prose)
-	}
-	if full == "" {
-		fallback := "(no response)"
-		if toolsRan {
-			fallback = "(done)"
+		if err = p.sendFinalEdit(ctx, prose); err != nil {
+			return err
 		}
-		return p.sendFinalEdit(ctx, fallback)
+	} else if !p.needNewMsg {
+		// The surviving prefix ends exactly at a previously closed boundary.
+		p.spareIDs = append(p.spareIDs, p.currentMsgID)
+		p.needNewMsg = true
 	}
-	return nil
+	return p.retractSpare(func(edit tgbotapi.Chattable) (tgbotapi.Message, error) { return p.sendFinal(ctx, edit) })
 }

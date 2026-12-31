@@ -134,7 +134,7 @@ func (s *serveServer) executeResponseRun(runCtx context.Context, releaseReload, 
 		options.onResult(result, err)
 	}
 	if err != nil {
-		s.finishResponseRunError(runCtx, runtime, run, model, options.uiSession, err)
+		s.finishResponseRunError(runCtx, runtime, run, streamState.appliedModel(model), options.uiSession, err)
 		return
 	}
 
@@ -172,7 +172,7 @@ func (s *serveServer) executeResponseRun(runCtx context.Context, releaseReload, 
 		log.Printf("response run %s failed to append completion event: %v", respID, err)
 		return
 	}
-	s.scheduleAutoTitle(sessionID, runtime.providerKey)
+	s.scheduleAutoTitle(sessionID, runtime.selection().Key)
 }
 
 func (run *responseRun) bindResponseClientToolLease(runner core.ClientToolRunner) func() {

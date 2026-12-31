@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -126,9 +127,9 @@ func (s *serveServer) handleAnthropicMessages(w http.ResponseWriter, r *http.Req
 
 	// Don't pass the client's model name to the provider — clients like
 	// Claude Code send their own model names (e.g. "claude-sonnet-4-6")
-	// which the backend provider won't recognize. Leave Model empty so
-	// chooseModel falls through to the provider's configured model.
-	// The response uses runtime.defaultModel (the server-side model name).
+	// which the backend provider won't recognize. Use the session's model or,
+	// without one, leave Model empty so chooseModel falls through to the
+	// provider's configured model, runtime.selection().Model in the response.
 	llmReq := core.Request{
 		SessionID:           sessionID,
 		Tools:               tools,
@@ -140,6 +141,9 @@ func (s *serveServer) handleAnthropicMessages(w http.ResponseWriter, r *http.Req
 		ToolMap:             runtime.toolMap,
 		Debug:               runtime.debug,
 		DebugRaw:            runtime.debugRaw,
+	}
+	if stateful {
+		llmReq.Model, llmReq.ReasoningEffort = s.sessionModel(ctx, sessionID, runtime)
 	}
 	if req.MaxTokens > 0 {
 		llmReq.MaxOutputTokens = req.MaxTokens
@@ -187,10 +191,7 @@ func (s *serveServer) handleAnthropicMessages(w http.ResponseWriter, r *http.Req
 		result.ToolCalls = filtered
 	}
 
-	model := llmReq.Model
-	if model == "" {
-		model = runtime.defaultModel
-	}
+	model := cmp.Or(result.SwitchedModel, llmReq.Model, runtime.selection().Model)
 	writeJSON(w, http.StatusOK, anthropicMessagesFinalResponse(result, model))
 }
 
@@ -206,15 +207,10 @@ func (s *serveServer) streamAnthropicMessages(ctx context.Context, w http.Respon
 	flusher.Flush()
 
 	msgID := "msg_" + sessionOrRandomID(sessionID)
-	model := llmReq.Model
-	if model == "" {
-		model = runtime.defaultModel
-	}
+	model := cmp.Or(llmReq.Model, runtime.selection().Model)
 
 	ctx, cancelShutdown := s.contextWithShutdown(ctx)
 	defer cancelShutdown()
-
-	pingMu, stopPing := wire.SSEKeepalive(ctx, w, flusher, 10*time.Second)
 
 	var (
 		blockIndex int
@@ -235,60 +231,59 @@ func (s *serveServer) streamAnthropicMessages(ctx context.Context, w http.Respon
 		}
 	}
 
-	// Send message_start
-	pingMu.Lock()
-	_ = writeAnthropicSSE(w, "message_start", map[string]any{
-		"type": "message_start",
-		"message": map[string]any{
-			"id":            msgID,
-			"type":          "message",
-			"role":          "assistant",
-			"content":       []any{},
-			"model":         model,
-			"stop_reason":   nil,
-			"stop_sequence": nil,
-			"usage": map[string]any{
-				"input_tokens":  0,
-				"output_tokens": 0,
+	started := false
+	start := func() error {
+		if started {
+			return nil
+		}
+		started = true
+		err := writeAnthropicSSE(w, "message_start", map[string]any{
+			"type": "message_start", "message": map[string]any{
+				"id": msgID, "type": "message", "role": "assistant", "content": []any{}, "model": model,
+				"stop_reason": nil, "stop_sequence": nil, "usage": map[string]any{"input_tokens": 0, "output_tokens": 0},
 			},
-		},
-	})
-	flusher.Flush()
-	pingMu.Unlock()
-
-	result, err := runtime.RunWithEvents(ctx, stateful, replaceHistory, inputMessages, llmReq, func(ev core.Event) error {
+		})
+		flusher.Flush()
+		return err
+	}
+	pingMu, stopPing := wire.SSEKeepalive(ctx, w, flusher, 10*time.Second)
+	emit := func(ev core.Event) error {
 		pingMu.Lock()
 		defer pingMu.Unlock()
 		var writeErr error
 		switch ev.Type {
-		case core.EventTextDelta:
-			if openBlock != "text" {
+		case core.EventModelSwitch:
+			model = ev.Model
+		case core.EventTextDelta, core.EventReasoningDelta:
+			if err := start(); err != nil {
+				return err
+			}
+			kind := "text"
+			if ev.Type == core.EventReasoningDelta {
+				kind = "thinking"
+			}
+			if openBlock != kind {
 				closeBlock()
 				writeErr = writeAnthropicSSE(w, "content_block_start", map[string]any{
-					"type":          "content_block_start",
-					"index":         blockIndex,
-					"content_block": map[string]any{"type": "text", "text": ""},
+					"type": "content_block_start", "index": blockIndex,
+					"content_block": map[string]any{"type": kind, kind: ""},
 				})
 				if writeErr != nil {
 					return writeErr
 				}
 				flusher.Flush()
-				openBlock = "text"
+				openBlock = kind
 			}
 			writeErr = writeAnthropicSSE(w, "content_block_delta", map[string]any{
-				"type":  "content_block_delta",
-				"index": blockIndex,
-				"delta": map[string]any{"type": "text_delta", "text": ev.Text},
+				"type": "content_block_delta", "index": blockIndex,
+				"delta": map[string]any{"type": kind + "_delta", kind: ev.Text},
 			})
 		case core.EventToolCall:
-			if ev.Tool == nil {
+			if ev.Tool == nil || (s.cfg.suppressServerTools && runtime.isServerExecutedTool(ev.Tool.Name)) {
 				return nil
 			}
-			// Suppress tool_use blocks for server-executed tools —
-			// the engine handles these internally and the client
-			// should only see the final text result.
-			if s.cfg.suppressServerTools && runtime.isServerExecutedTool(ev.Tool.Name) {
-				return nil
+			if err := start(); err != nil {
+				return err
 			}
 			toolSeen = true
 			closeBlock()
@@ -326,33 +321,31 @@ func (s *serveServer) streamAnthropicMessages(ctx context.Context, w http.Respon
 				"index": blockIndex,
 			})
 			blockIndex++
-		case core.EventReasoningDelta:
-			if openBlock != "thinking" {
-				closeBlock()
-				writeErr = writeAnthropicSSE(w, "content_block_start", map[string]any{
-					"type":          "content_block_start",
-					"index":         blockIndex,
-					"content_block": map[string]any{"type": "thinking", "thinking": ""},
-				})
-				if writeErr != nil {
-					return writeErr
-				}
-				flusher.Flush()
-				openBlock = "thinking"
-			}
-			writeErr = writeAnthropicSSE(w, "content_block_delta", map[string]any{
-				"type":  "content_block_delta",
-				"index": blockIndex,
-				"delta": map[string]any{"type": "thinking_delta", "thinking": ev.Text},
-			})
 		}
 		if writeErr != nil {
 			return writeErr
 		}
 		flusher.Flush()
 		return nil
-	})
+	}
+	stream := runtime.compatibilityStream(ctx, llmReq, model, emit)
+	if !stream.Provisional() {
+		pingMu.Lock()
+		err := start()
+		pingMu.Unlock()
+		if err != nil {
+			stopPing()
+			return
+		}
+	}
+	result, err := runtime.RunWithEvents(ctx, stateful, replaceHistory, inputMessages, llmReq, stream.Observe)
 	stopPing()
+	// Empty messages and early provider errors still need their envelope.
+	if !started && ctx.Err() == nil {
+		if startErr := start(); err == nil {
+			err = startErr
+		}
+	}
 
 	// Close any open content block
 	closeBlock()

@@ -461,6 +461,12 @@ func (r *RetryProvider) forwardAttempt(ctx context.Context, stream core.Stream, 
 			if live {
 				return &corestream.ReplayUnsafeError{Err: err}
 			}
+			var refusal *core.RefusalError
+			if errors.As(err, &refusal) {
+				if flushErr := flushEvents(send, buffered); flushErr != nil {
+					return flushErr
+				}
+			}
 			return err
 		}
 

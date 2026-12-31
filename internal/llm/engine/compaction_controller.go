@@ -43,27 +43,31 @@ type runCompactionController struct {
 }
 
 func newRunCompactionController(ctx context.Context, e *Engine, req *core.Request, send corestream.Sender) *runCompactionController {
-	e.callbackMu.RLock()
-	config := e.compactionConfig
-	inputLimit := e.inputLimit
-	e.callbackMu.RUnlock()
+	c := &runCompactionController{engine: e, ctx: ctx, send: send, req: req, recall: recallRunFrom(ctx), lifecycle: newCompactionLifecycle(send)}
+	c.refresh()
+	return c
+}
+
+func (c *runCompactionController) refresh() {
+	if c == nil || c.engine == nil {
+		return
+	}
+	c.engine.callbackMu.RLock()
+	config := c.engine.compactionConfig
+	inputLimit := c.engine.inputLimit
+	c.engine.callbackMu.RUnlock()
 	if config != nil && inputLimit > 0 {
 		copy := *config
 		copy.InputLimit = inputLimit
-		copy.IndirectVision = e.IndirectVision()
+		copy.IndirectVision = c.engine.IndirectVision()
 		config = &copy
 	}
-	var systemPrompt string
-	if inputLimit > 0 {
-		for _, msg := range req.Messages {
-			if msg.Role == core.RoleSystem {
-				systemPrompt = core.CollectTextParts(msg.Parts)
-				break
-			}
-		}
+	c.config = config
+	c.inputLimit = inputLimit
+	if inputLimit > 0 && c.systemPrompt == "" && c.req != nil {
+		c.systemPrompt = firstSystemText(c.req.Messages)
 	}
-	soft, hard := EffectiveCompactionThresholdRatios(config)
-	return &runCompactionController{engine: e, ctx: ctx, send: send, req: req, recall: recallRunFrom(ctx), config: config, inputLimit: inputLimit, systemPrompt: systemPrompt, softRatio: soft, hardRatio: hard, lifecycle: newCompactionLifecycle(send)}
+	c.softRatio, c.hardRatio = EffectiveCompactionThresholdRatios(config)
 }
 
 func (c *runCompactionController) thresholdState(messages []core.Message) (estimate, soft, hard int) {
@@ -100,7 +104,7 @@ func (c *runCompactionController) apply(result *CompactionResult) bool {
 	c.req.CacheRoutingID = result.EnsureCacheRoutingID()
 	// The summary may have advanced live provider state. Never continue from
 	// it, even if the owner cannot commit the compacted transcript.
-	resetProviderConversation(c.engine.provider)
+	resetProviderConversation(c.engine.currentProvider())
 	if cb := c.engine.getCompactionCallback(); cb != nil {
 		if err := cb(c.ctx, result); err != nil {
 			c.req.CacheRoutingID = previousRoutingID
@@ -155,7 +159,7 @@ func (c *runCompactionController) restoreSoftFailure(originalTools []core.ToolSp
 	}
 	c.req.Tools = append([]core.ToolSpec(nil), originalTools...)
 	c.req.ToolChoice = originalChoice
-	resetProviderConversation(c.engine.provider)
+	resetProviderConversation(c.engine.currentProvider())
 	c.lifecycle.end(cause)
 	c.resetSoft()
 }
@@ -174,7 +178,7 @@ func (c *runCompactionController) applySoftHardFallback(originalTools []core.Too
 	if len(messages) == 0 {
 		messages = messagesWithoutTrailingBriefPrompt(c.req.Messages)
 	}
-	result, err := env.Compact(c.ctx, c.engine.provider, c.req.Model, c.systemPrompt, nonSystemMessages(core.StripEphemeralMessages(messages)), *c.config)
+	result, err := env.Compact(c.ctx, c.engine.currentProvider(), c.req.Model, c.systemPrompt, nonSystemMessages(core.StripEphemeralMessages(messages)), *c.config)
 	if err != nil {
 		runtimeoutput.Debug("soft compaction hard fallback failed", "error", err)
 		return false
@@ -213,7 +217,7 @@ func (c *runCompactionController) compactReactiveOverflow(originalTools []core.T
 	if c.softActive {
 		return c.applySoftHardFallback(originalTools, originalChoice), nil
 	}
-	result, compactErr := env.Compact(c.ctx, c.engine.provider, c.req.Model, c.systemPrompt, nonSystemMessages(core.StripEphemeralMessages(c.req.Messages)), *c.config)
+	result, compactErr := env.Compact(c.ctx, c.engine.currentProvider(), c.req.Model, c.systemPrompt, nonSystemMessages(core.StripEphemeralMessages(c.req.Messages)), *c.config)
 	if compactErr == nil && c.apply(result) {
 		return true, nil
 	}
@@ -269,7 +273,7 @@ func (c *runCompactionController) beforeTurn() error {
 	softReached := !c.softInjected && !core.HasEphemeralAudio(c.req.Messages) && !pendingStallGuardNudge(c.req.Messages) && len(c.req.Tools) > 0 && c.softReached(c.req.Messages)
 	// Providers that execute tools inside their stream must use the isolated
 	// helper, even at the soft threshold, rather than a tool-enabled brief.
-	if c.hardReached(c.req.Messages) || (softReached && (c.req.Persistent != nil || c.req.SwarmModel != "" || c.engine.provider.Capabilities().InlineToolLoop)) {
+	if c.hardReached(c.req.Messages) || (softReached && (c.req.Persistent != nil || c.req.SwarmModel != "" || c.engine.currentProvider().Capabilities().InlineToolLoop)) {
 		c.lifecycle.begin()
 		if err := c.send.Send(core.Event{Type: core.EventPhase, Text: PhaseCompactingSummarizeHistory}); err != nil {
 			c.lifecycle.end(err)

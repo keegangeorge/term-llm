@@ -213,7 +213,7 @@ func restoreWebRun(saved *webRunContinuation, cancel context.CancelFunc) *respon
 	run.anchorRowID = saved.View.AnchorRowID
 	run.anchorAvailable = saved.View.AnchorAvailable
 	run.startAnchorRowID = saved.View.StartAnchorRowID
-	run.model = saved.View.Model
+	run.provider, run.model = saved.Provider, saved.View.Model
 	run.reasoningEffort = saved.View.ReasoningEffort
 	run.reasoningEffortSet = saved.View.ReasoningEffortSet
 	run.created = saved.View.Created

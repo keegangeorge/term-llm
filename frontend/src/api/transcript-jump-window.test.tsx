@@ -49,7 +49,7 @@ function makeCanonicalTurn(turnNumber: number) {
   const asstId = turnNumber * 2;
   return [
     {
-      id: `srv_seq_${userId - 1}`,
+      id: `srv_${userId}`,
       durableRowId: userId,
       serverSeq: userId - 1,
       role: 'user' as const,
@@ -57,7 +57,7 @@ function makeCanonicalTurn(turnNumber: number) {
       created: turnNumber * 10,
     },
     {
-      id: `srv_seq_${asstId - 1}`,
+      id: `srv_${asstId}`,
       durableRowId: asstId,
       serverSeq: asstId - 1,
       role: 'assistant' as const,
@@ -947,6 +947,89 @@ describe('continuous transcript jump window', () => {
       expect(state.hasMoreAfter).toBe(true);
       expect(state.nextAfter).toBe(state.turns[state.turns.length - 1].endId);
     }
+  });
+
+  it('reopens around the same prompt rather than merging an edge across a handover revision', async () => {
+    const { store, host } = createStoreWithTail(12, 2);
+    const [question, answer] = makeRawTurn(2);
+    const briefing = { ...question, id: 25, parts: [{ type: 'text', text: 'Handover briefing' }] };
+    const acknowledgement = { ...answer, id: 26, compaction_tail: true };
+    const older = [...makeRawTurn(1), briefing, acknowledgement];
+    let revision = 7;
+    const endpoint = vi.fn<typeof store.endpoints.transcriptWindow>(async (_session, query) => {
+      if ('anchor' in query) {
+        return revision === 7
+          ? {
+              rev: 7,
+              has_more_before: true,
+              next_before: question.id,
+              messages: [question, answer],
+            }
+          : {
+              rev: 8,
+              messages: [...older, { ...question, sequence: 4 }, { ...answer, sequence: 5 }],
+            };
+      }
+      expect(query).toEqual({ before: question.id, turns: 6 });
+      return { rev: 8, messages: older };
+    });
+    store.endpoints.transcriptWindow = endpoint;
+    expect((await host.transcript.jumpTo(question.id, { rev: 7 })).ok).toBe(true);
+    revision = 8;
+    expect(await store.selectionStore.transcriptJump.peek()?.loadEdge?.('before')).toBe('loaded');
+    expect(endpoint.mock.calls.map(([, query]) => query)).toEqual([
+      { anchor: question.id, before_turns: 4, after_turns: 6 },
+      { before: question.id, turns: 6 },
+      { anchor: question.id, before_turns: 4, after_turns: 6 },
+    ]);
+    const jump = store.selectionStore.transcriptJump.peek();
+    expect(jump).toMatchObject({ rev: 8, targetId: question.id, loadingEdge: null });
+    expect(jump?.messages.map((row) => row.durableRowId)).toEqual([1, 2, 25, 3, 4]);
+  });
+
+  it('preserves the visible stored answer when a handover briefing is inserted', () => {
+    const { store } = createStoreWithTail(8, 8);
+    const messages = [...store.sessions.value[0].messages];
+    const [question, answer] = messages.slice(4, 6);
+    const marker = {
+      id: 'switch',
+      role: 'model-swap' as const,
+      content: '',
+      created: question.created,
+      boundaryId: 'swap-run:model-swap',
+      fromModel: 'old',
+      toModel: 'new',
+      swapStatus: 'started',
+      swapStrategy: 'handover',
+    };
+    messages.splice(5, 0, marker);
+    store.sessionStore.patch('s1', { messages, activeResponseId: 'swap-run', activeRun: true });
+    const { container } = mountTranscript(store);
+    const viewport = container.querySelector<HTMLElement>('#chatScroll')!;
+    const geo = installVirtualScrollGeometry(viewport, { clientHeight: 300, rowHeight: 120 });
+    const rowSelector = `[data-durable-id="${answer.durableRowId}"]`;
+    const answerTop = () => container.querySelector(rowSelector)!.getBoundingClientRect().top;
+    geo.scrollTo(6 * 120 + 32);
+    const before = answerTop();
+    const committed = [...messages];
+    committed.splice(5, 1, { ...marker, swapStatus: 'succeeded' });
+    committed.splice(4, 0, {
+      ...question,
+      id: 'briefing',
+      durableRowId: 90,
+      content: 'Handover briefing',
+    });
+    act(() =>
+      store.sessionStore.patch('s1', {
+        messages: committed,
+        messageBodiesRev: 8,
+        activeResponseId: null,
+        activeRun: false,
+      }),
+    );
+    expect(screen.getByText('Handover briefing')).toBeInTheDocument();
+    expect(answerTop()).toBe(before);
+    expect(geo.getScrollTop()).toBe(7 * 120 + 32);
   });
 
   it('preserves ordinary non-jump transcript history loading unchanged', async () => {

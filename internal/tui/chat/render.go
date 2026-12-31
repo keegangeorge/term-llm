@@ -24,6 +24,7 @@ import (
 	"github.com/term-llm/term-llm/internal/terminaltext"
 	"github.com/term-llm/term-llm/internal/tools"
 	"github.com/term-llm/term-llm/internal/tui/chat/composer"
+	"github.com/term-llm/term-llm/internal/tui/chat/streamview"
 	"github.com/term-llm/term-llm/internal/ui"
 )
 
@@ -1929,8 +1930,8 @@ func (m *Model) historyWindow() ([]session.Message, int) {
 	// The last turn is already visible in completedStream.
 	if m.altScreen && m.viewCache.completedStream != "" {
 		for len(messages) > 0 {
-			role := messages[len(messages)-1].Role
-			if role != core.RoleAssistant && role != core.RoleTool {
+			last := messages[len(messages)-1]
+			if last.Role != core.RoleAssistant && last.Role != core.RoleTool && !streamview.IsRefusalHandoverMessage(last) {
 				break
 			}
 			messages = messages[:len(messages)-1]

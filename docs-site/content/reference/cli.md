@@ -1805,7 +1805,7 @@ Validate a skill
 
 ### `term-llm swarm`
 
-Run multiple agents with optional shared coordination tools
+Run multiple agents with shared coordination tools
 
 | Flag | Type | Description |
 |---|---|---|
@@ -1815,7 +1815,7 @@ Run multiple agents with optional shared coordination tools
 | `--max-turns` | int | Maximum turns per worker (0 = agent default) |
 | `--provider, -p` | string | Default provider:model, including optional effort suffix |
 | `--read-dir` | stringArray | Allow file reads in a directory for all workers (repeatable) |
-| `--swarm-tools` | string | Override swarm tools with comma-separated names or 'none' |
+| `--swarm-tools` | string | Use only these comma-separated swarm tools, or 'none' (default: the shared board plus manifest tools) |
 | `--write-dir` | stringArray | Allow file edits in a directory for all workers (repeatable) |
 
 ### `term-llm transcribe`

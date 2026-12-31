@@ -1,6 +1,7 @@
 package progressive
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"github.com/term-llm/term-llm/internal/jobs"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
+	"github.com/term-llm/term-llm/internal/llm/engine/refusalhandover"
 	toolpkg "github.com/term-llm/term-llm/internal/tools"
 )
 
@@ -57,8 +59,29 @@ type RunResult struct {
 	FallbackText  string         `json:"fallback_text,omitempty"`
 }
 
+type progressiveSwitchState struct {
+	model           string
+	effort          string
+	refusalHandover bool
+}
+
+func (s *progressiveSwitchState) observe(ev core.Event) {
+	if ev.Type != core.EventModelSwitch {
+		return
+	}
+	if model := cmp.Or(ev.Model, ev.Text); model != "" {
+		s.model = model
+		s.effort = ev.ReasoningEffort
+	}
+	if ev.Refusal != nil {
+		s.refusalHandover = true
+	}
+}
+
 type progressivePassResult struct {
 	produced           []core.Message
+	preSwitchProduced  int
+	switched           progressiveSwitchState
 	lastText           string
 	newCommitCount     int
 	hadNonProgressTool bool
@@ -248,7 +271,7 @@ func RunSession(ctx context.Context, engine *engine.Engine, req core.Request, op
 		if passResult.lastText != "" {
 			lastText = passResult.lastText
 		}
-		history = append(history, passResult.produced...)
+		applyProgressivePassResult(&req, &history, passResult)
 		if err != nil {
 			exitReason := progressiveExitReason(err)
 			result := BuildRunResult(opts.SessionID, exitReason, false, tracker.latest, lastText)
@@ -326,10 +349,13 @@ func newProgressTrackerFromMessages(messages []core.Message) *Tracker {
 
 func runProgressivePass(ctx context.Context, engine *engine.Engine, req core.Request, opts RunOptions, tracker *Tracker) (progressivePassResult, error) {
 	var produced []core.Message
+	var preSwitchProduced int
+	var switchState progressiveSwitchState
 	var text []byte
 	var textTurn, turnTextStart int
 	var hadNonProgressTool bool
 	startSeq := tracker.latestSequence()
+	initialProvider := engine.Provider()
 
 	engine.SetResponseCompletedCallback(func(cbCtx context.Context, turnIndex int, assistantMsg core.Message, metrics core.TurnMetrics) error {
 		var err error
@@ -337,14 +363,14 @@ func runProgressivePass(ctx context.Context, engine *engine.Engine, req core.Req
 			err = opts.OnResponseCompleted(cbCtx, turnIndex, assistantMsg, metrics)
 		}
 		if err == nil {
-			produced = append(produced, assistantMsg)
+			appendProgressiveProduced(&produced, &preSwitchProduced, engine, initialProvider, assistantMsg)
 		}
 		return err
 	})
 	defer engine.SetResponseCompletedCallback(nil)
 
 	engine.SetTurnCompletedCallback(func(cbCtx context.Context, turnIndex int, messages []core.Message, metrics core.TurnMetrics) error {
-		produced = append(produced, messages...)
+		appendProgressiveProduced(&produced, &preSwitchProduced, engine, initialProvider, messages...)
 		if opts.OnTurnCompleted != nil {
 			return opts.OnTurnCompleted(cbCtx, turnIndex, messages, metrics)
 		}
@@ -363,13 +389,15 @@ func runProgressivePass(ctx context.Context, engine *engine.Engine, req core.Req
 		if recvErr == io.EOF {
 			break
 		}
-		if recvErr != nil {
+		if passErr := progressiveStreamEventError(ev, recvErr); passErr != nil {
 			return progressivePassResult{
 				produced:           produced,
+				preSwitchProduced:  preSwitchProduced,
+				switched:           switchState,
 				lastText:           string(text),
 				newCommitCount:     tracker.latestSequence() - startSeq,
 				hadNonProgressTool: hadNonProgressTool,
-			}, recvErr
+			}, passErr
 		}
 
 		// A retry reuses its provider turn. An untagged discard retracts only
@@ -378,6 +406,7 @@ func runProgressivePass(ctx context.Context, engine *engine.Engine, req core.Req
 			textTurn = ev.ProviderTurnIndex
 			turnTextStart = len(text)
 		}
+		switchState.observe(ev)
 		switch ev.Type {
 		case core.EventTextDelta:
 			text = append(text, ev.Text...)
@@ -417,10 +446,60 @@ func runProgressivePass(ctx context.Context, engine *engine.Engine, req core.Req
 
 	return progressivePassResult{
 		produced:           produced,
+		preSwitchProduced:  preSwitchProduced,
+		switched:           switchState,
 		lastText:           string(text),
 		newCommitCount:     tracker.latestSequence() - startSeq,
 		hadNonProgressTool: hadNonProgressTool,
 	}, nil
+}
+
+func progressiveStreamEventError(ev core.Event, recvErr error) error {
+	if recvErr != nil {
+		return recvErr
+	}
+	if ev.Type == core.EventError && ev.Err != nil {
+		return ev.Err
+	}
+	return nil
+}
+
+func appendProgressiveProduced(produced *[]core.Message, preSwitch *int, eng *engine.Engine, initial core.Provider, msgs ...core.Message) {
+	*produced = append(*produced, msgs...)
+	if eng != nil && eng.Provider() == initial {
+		*preSwitch = len(*produced)
+	}
+}
+
+func applyProgressivePassResult(req *core.Request, history *[]core.Message, passResult progressivePassResult) {
+	if passResult.switched.model != "" {
+		req.Model = passResult.switched.model
+		req.ReasoningEffort = passResult.switched.effort
+	}
+	if !passResult.switched.refusalHandover {
+		*history = append(*history, passResult.produced...)
+		return
+	}
+	req.ServiceTier = ""
+	req.ServiceTierSet = false
+	req.Responses = nil
+	req.RefusalHandoverUsed = true
+	*history = refusalhandover.StripProviderReplay(*history)
+	cut := min(max(passResult.preSwitchProduced, 0), len(passResult.produced))
+	*history = append(*history, refusalhandover.StripProviderReplay(passResult.produced[:cut])...)
+	*history = append(*history, passResult.produced[cut:]...)
+}
+
+func shouldForceNamedFinalization(eng *engine.Engine, opts RunOptions) bool {
+	if !opts.ForceNamedFinalization {
+		return false
+	}
+	if eng != nil {
+		if p := eng.Provider(); p != nil {
+			return p.Capabilities().SupportsToolChoice
+		}
+	}
+	return true
 }
 
 func attemptProgressiveFinalization(parentCtx context.Context, engine *engine.Engine, finalizeTool core.Tool, baseReq core.Request, history []core.Message, opts RunOptions, tracker *Tracker, reserve time.Duration, exitReason string) (bool, string) {
@@ -453,7 +532,7 @@ func attemptProgressiveFinalization(parentCtx context.Context, engine *engine.En
 		defer engine.UnregisterTool(finalizeTool.Spec().Name)
 		finalReq.Tools = []core.ToolSpec{finalizeTool.Spec()}
 		finalReq.ToolChoice = core.ToolChoice{Mode: core.ToolChoiceAuto}
-		if opts.ForceNamedFinalization {
+		if shouldForceNamedFinalization(engine, opts) {
 			finalReq.ToolChoice = core.ToolChoice{Mode: core.ToolChoiceName, Name: finalizeTool.Spec().Name}
 		}
 	} else {

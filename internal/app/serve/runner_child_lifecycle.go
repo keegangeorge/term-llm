@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -310,6 +311,13 @@ func (env *cmdRunEnvironment) childTurnLimit() int {
 // continuation is replayed.
 func (env *cmdRunEnvironment) childLifecycleRequest(limit int) core.Request {
 	req := env.llmReq
+	if env.runtime != nil {
+		req.Model = cmp.Or(env.runtime.selection().Model, req.Model)
+		if env.runtime.handover.Load() != nil {
+			req.RefusalHandoverUsed = true
+			req.ReasoningEffort, req.ServiceTier, req.ServiceTierSet, req.Responses = "", "", false, nil
+		}
+	}
 	req.Messages = nil
 	req.Resume = nil
 	req.MaxTurns = limit
@@ -409,19 +417,18 @@ func (env *cmdRunEnvironment) agentRunDelivery() session.AgentRunDeliveryStore {
 // childRunResult summarizes the delegated run. Only the latest meaningful
 // response is reported; usage covers every turn the run spent.
 func (env *cmdRunEnvironment) childRunResult(latest childLifecycleTurnOutcome) runpkg.Result {
-	result := runpkg.Result{
-		SessionID:        env.req.SessionID,
-		Response:         latest.response,
-		Thinking:         latest.thinking,
-		Turns:            latest.turns,
-		InputTokens:      latest.input,
-		OutputTokens:     latest.output,
-		Engine:           env.engine,
-		Model:            env.modelName,
-		ProviderInstance: env.provider,
+	provider, model := env.provider, env.modelName
+	if env.runtime != nil {
+		s := env.runtime.selection()
+		provider, model = cmp.Or(s.Provider, provider), cmp.Or(s.Model, model)
 	}
-	if env.provider != nil {
-		result.Provider = env.provider.Name()
+	result := runpkg.Result{
+		SessionID: env.req.SessionID, Response: latest.response, Thinking: latest.thinking,
+		Turns: latest.turns, InputTokens: latest.input, OutputTokens: latest.output,
+		Engine: env.engine, Model: model, ProviderInstance: provider,
+	}
+	if provider != nil {
+		result.Provider = provider.Name()
 	}
 	return result
 }

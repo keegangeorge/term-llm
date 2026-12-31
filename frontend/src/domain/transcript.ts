@@ -3,8 +3,14 @@ import { codeModeDisplayTool, isCodeModeTool, readCodeModeReceipt } from './code
 import { publishedMediaKind } from './published-media';
 import { authorFrom } from './authors';
 import { voiceInputFrom } from './voice-input';
-import { responseContentParts, responseSubagentProgress } from './response';
+import {
+  modelSwapRefusal,
+  modelSwitchWasAbandoned,
+  responseContentParts,
+  responseSubagentProgress,
+} from './response';
 import { parseSeenRev } from './attention-seen';
+import { parseSubagentModelHandover } from './subagent-handover';
 import { agentTargetSnapshots } from './subagent-targets';
 import type {
   ApprovalMode,
@@ -245,9 +251,10 @@ export function safeServerID(value: unknown): string {
     .replace(/[^A-Za-z0-9_-]/g, '_');
 }
 function baseID(message: ServerMessage): string {
-  if (Number.isFinite(Number(message.sequence))) return `srv_seq_${Number(message.sequence)}`;
   const token = safeServerID(message.id ?? message.ID);
-  return token ? `srv_${token}` : randomID('msg');
+  if (token) return `srv_${token}`;
+  if (Number.isFinite(Number(message.sequence))) return `srv_seq_${Number(message.sequence)}`;
+  return randomID('msg');
 }
 function created(message: ServerMessage): number {
   return timestamp(message.created_at);
@@ -599,6 +606,7 @@ export function convertServerMessages(
           parts.find((part) => part.type === 'model_swap') ||
           parts.find((part) => part.type === 'text');
         const structured = record(marker?.model_swap);
+        const refusal = modelSwapRefusal(structured?.refusal);
         output.push(
           withSource(
             {
@@ -617,6 +625,7 @@ export function convertServerMessages(
                     toEffort: text(structured.to_effort),
                     swapStatus: text(structured.status),
                     swapStrategy: text(structured.strategy),
+                    ...(refusal ? { refusal } : {}),
                   }
                 : {}),
             },
@@ -963,6 +972,7 @@ export function convertServerMessages(
             tool.durationMs = spawnDurationMs;
             if (tool.startedAt) tool.endedAt = tool.startedAt + spawnDurationMs;
           }
+          const modelHandover = parseSubagentModelHandover(spawn.model_handover);
           tool.subagent = {
             agentName: text(spawn.agent_name),
             output: text(spawn.output),
@@ -972,6 +982,7 @@ export function convertServerMessages(
             childSessionId: text(spawn.session_id),
             label: text(spawn.label),
             handle: text(spawn.handle),
+            ...(modelHandover ? { modelHandover } : {}),
           };
           if (part.spawn_agent_tool_calls != null) {
             tool.subagentProgress = {
@@ -1374,6 +1385,57 @@ function matchAssistantSegments(
   return { matches, anchored, isNewer };
 }
 
+function overlayModelSwitch(row: Message, observed: Message): Message {
+  const responseId = row.responseId || observed.responseId;
+  const newerEvent = (observed.eventSequence ?? 0) > (row.eventSequence ?? Infinity);
+  const abandoned = modelSwitchWasAbandoned(row.swapStatus);
+  const newAbandonment = modelSwitchWasAbandoned(observed.swapStatus) && (!abandoned || newerEvent);
+  const refusal = row.refusal || observed.refusal;
+  if (newAbandonment || (row.swapStatus === 'started' && observed.swapStatus !== 'started')) {
+    return {
+      ...row,
+      responseId,
+      swapStatus: observed.swapStatus,
+      content: observed.content,
+      swapStrategy: observed.swapStrategy,
+      eventSequence: observed.eventSequence,
+      ...(refusal ? { refusal } : {}),
+    };
+  }
+  const swapStrategy =
+    row.swapStatus === 'started' && observed.swapStrategy === 'handover'
+      ? 'handover'
+      : !row.swapStrategy && observed.swapStrategy === 'refusal'
+        ? 'refusal'
+        : row.swapStrategy;
+  return responseId !== row.responseId ||
+    swapStrategy !== row.swapStrategy ||
+    refusal !== row.refusal
+    ? { ...row, responseId, swapStrategy, ...(refusal ? { refusal } : {}) }
+    : row;
+}
+
+export function refreshModelSwitches(
+  rows: readonly Message[],
+  observed: readonly Message[],
+): readonly Message[] {
+  if (!rows.some((row) => row.role === 'model-swap' && row.boundaryId)) return rows;
+  const byBoundary = new Map<string, Message>();
+  for (const message of observed) {
+    if (message.role === 'model-swap' && message.boundaryId)
+      byBoundary.set(message.boundaryId, message);
+  }
+  let changed = false;
+  const refreshed = rows.map((row) => {
+    if (row.role !== 'model-swap' || !row.boundaryId) return row;
+    const newer = byBoundary.get(row.boundaryId);
+    const next = newer ? overlayModelSwitch(row, newer) : row;
+    changed ||= next !== row;
+    return next;
+  });
+  return changed ? refreshed : rows;
+}
+
 export function mergeDurableProjection(durable: Message[], projected: Message[]): Message[] {
   // A visible boundary can split a group from a partially saved snapshot. Older
   // servers also coalesced tools across model changes. Use the live stream to
@@ -1451,7 +1513,7 @@ export function mergeDurableProjection(durable: Message[], projected: Message[])
   const adoptedCompactions = new Map<Message, Message>();
   const adoptedDurableCompactions = new Set<Message>();
   const adoptedModelSwaps = new Map<Message, Message>();
-  const adoptedDurableModelSwaps = new Set<Message>();
+  const modelSwitchOverlays = new Map<Message, Message>();
   // The stream boundary carries the session sequence where post-compaction
   // context begins, which is not always the summary row itself: platform and
   // system rows can be persisted at that position first and are dropped during
@@ -1478,9 +1540,12 @@ export function mergeDurableProjection(durable: Message[], projected: Message[])
     if (message.role === 'model-swap') {
       const boundaryID = String(message.boundaryId || '').trim();
       const durableMessage = boundaryID ? durableModelSwaps.get(boundaryID) : undefined;
-      if (durableMessage && !adoptedDurableModelSwaps.has(durableMessage)) {
+      if (durableMessage) {
         adoptedModelSwaps.set(message, durableMessage);
-        adoptedDurableModelSwaps.add(durableMessage);
+        modelSwitchOverlays.set(
+          durableMessage,
+          overlayModelSwitch(modelSwitchOverlays.get(durableMessage) || durableMessage, message),
+        );
       }
     }
   }
@@ -1803,6 +1868,10 @@ export function mergeDurableProjection(durable: Message[], projected: Message[])
   }
   return output.map((message) => {
     const created = assistantTimes.get(message);
-    return patchedTools.get(message) || (created ? { ...message, created } : message);
+    return (
+      modelSwitchOverlays.get(message) ||
+      patchedTools.get(message) ||
+      (created ? { ...message, created } : message)
+    );
   });
 }

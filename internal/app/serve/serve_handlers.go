@@ -1764,12 +1764,13 @@ func interruptFastProvider(cfg *config.Config, rt *serveRuntime) (core.Provider,
 	if cfg == nil || rt == nil {
 		return nil, nil
 	}
+	current := rt.selection()
 	if !rt.modelPolicy.Restricted() {
 		// NewFastProvider falls back to the default provider's fast target when
 		// the session provider has no fast model of its own.
-		return llm.NewFastProvider(cfg, rt.providerKey)
+		return llm.NewFastProvider(cfg, current.Key)
 	}
-	return appruntime.AuxProviderForPolicy(cfg, rt.modelPolicy, appruntime.ModelSelection{Provider: rt.providerKey, Model: rt.defaultModel}, rt.providerKey, cfg.DefaultProvider)
+	return appruntime.AuxProviderForPolicy(cfg, rt.modelPolicy, appruntime.ModelSelection{Provider: current.Key, Model: current.Model}, current.Key, cfg.DefaultProvider)
 }
 
 func (s *serveServer) handleSessionInterrupt(w http.ResponseWriter, r *http.Request, sessionID string) {
@@ -1946,13 +1947,10 @@ func (s *serveServer) handleSessionRuntimeEffort(w http.ResponseWriter, r *http.
 		return
 	}
 
-	provider := strings.TrimSpace(rt.providerKey)
-	if provider == "" && rt.provider != nil {
-		provider = strings.TrimSpace(rt.provider.Name())
-	}
+	provider := runtimeProviderKey(rt)
 	model := strings.TrimSpace(req.Model)
 	if model == "" {
-		model = strings.TrimSpace(rt.defaultModel)
+		model = strings.TrimSpace(rt.selection().Model)
 	}
 	effort := normalizeReasoningEffort(req.ReasoningEffort)
 	model, effort = normalizeProviderModelEffort(provider, model, effort)
@@ -2741,11 +2739,11 @@ func runtimeProviderKey(rt *serveRuntime) string {
 	if rt == nil {
 		return ""
 	}
-	provider := strings.TrimSpace(rt.providerKey)
-	if provider == "" && rt.provider != nil {
-		provider = strings.TrimSpace(rt.provider.Name())
+	selected := rt.selection()
+	if key := strings.TrimSpace(selected.Key); key != "" {
+		return key
 	}
-	return provider
+	return selected.DisplayName("")
 }
 
 func (s *serveServer) ensureRuntimeBaseDirForSession(ctx context.Context, sessionID string, rt *serveRuntime) error {
@@ -2972,14 +2970,12 @@ func (s *serveServer) ensurePersistedSessionForProjectBinding(ctx context.Contex
 	if existing != nil {
 		return nil
 	}
-	providerKey := strings.TrimSpace(rt.providerKey)
-	providerName := providerKey
-	if rt.provider != nil && strings.TrimSpace(rt.provider.Name()) != "" {
-		providerName = strings.TrimSpace(rt.provider.Name())
-	}
+	selected := rt.selection()
+	providerKey := strings.TrimSpace(selected.Key)
+	providerName := selected.DisplayName(providerKey)
 	model := strings.TrimSpace(clientModel)
 	if model == "" {
-		model = strings.TrimSpace(rt.defaultModel)
+		model = strings.TrimSpace(rt.selection().Model)
 	}
 	now := time.Now()
 	provisional := &session.Session{

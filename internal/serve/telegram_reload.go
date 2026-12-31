@@ -18,15 +18,18 @@ import (
 )
 
 type telegramReloadChat struct {
-	ChatID           int64
-	Meta             *session.Session
-	History          []core.Message
-	ActiveHistory    []core.Message
-	PromptPersisted  bool
-	CarryoverContext string
-	CarryoverLabel   string
-	CarryoverCount   int
-	LastActivity     time.Time
+	ChatID            int64
+	Meta              *session.Session
+	History           []core.Message
+	ActiveHistory     []core.Message
+	ReplayBoundary    int
+	ReasoningEffort   string
+	HandoverSelection *TelegramSessionSelection `json:",omitempty"`
+	PromptPersisted   bool
+	CarryoverContext  string
+	CarryoverLabel    string
+	CarryoverCount    int
+	LastActivity      time.Time
 }
 
 func (sess *telegramSession) matchesContextIdentity() bool {
@@ -40,6 +43,9 @@ func (sess *telegramSession) restoreReloadChat(saved telegramReloadChat) {
 	sess.meta = saved.Meta
 	sess.history = saved.History
 	sess.activeHistory = saved.ActiveHistory
+	sess.replayBoundary = saved.ReplayBoundary
+	sess.reasoningEffort = saved.ReasoningEffort
+	sess.handoverSelection = cloneTelegramSessionSelection(saved.HandoverSelection)
 	_, sess.conversationStartPersisted = llm.ConversationStartFrom(sess.history)
 	sess.systemPromptPersisted = saved.PromptPersisted
 	sess.carryoverContext = saved.CarryoverContext
@@ -58,15 +64,19 @@ func (sess *telegramSession) restoreReloadChat(saved telegramReloadChat) {
 }
 
 type telegramContinuation struct {
-	Engine         *core.Continuation
-	MessageID      int
-	Text           string
-	MessageStart   int
-	NeedNewMessage bool
-	Images         []string
-	Media          []core.MediaArtifact
-	Metrics        core.TurnMetrics
-	Turns          int
+	Engine            *core.Continuation
+	MessageID         int
+	Text              string
+	MessageStart      int
+	NeedNewMessage    bool
+	ClosedMessages    []telegramClosedMessage `json:",omitempty"`
+	SpareMessageIDs   []int                   `json:",omitempty"`
+	Images            []string
+	Media             []core.MediaArtifact
+	Metrics           core.TurnMetrics
+	Turns             int
+	ModelUsage        []telegramModelUsage
+	HandoverSelection *TelegramSessionSelection `json:",omitempty"`
 }
 type telegramReloadState struct {
 	Pending    map[int64]*telegramContinuation
@@ -127,7 +137,7 @@ func (m *telegramSessionMgr) runPolling(ctx context.Context, bot *tgbotapi.BotAP
 			sess.activityMu.Lock()
 			lastActivity := sess.lastActivity
 			sess.activityMu.Unlock()
-			saved.Chats = append(saved.Chats, telegramReloadChat{ChatID: id, Meta: sess.meta, History: sess.history, ActiveHistory: sess.activeHistory, PromptPersisted: sess.systemPromptPersisted, CarryoverContext: sess.carryoverContext, CarryoverLabel: sess.carryoverContextLabel, CarryoverCount: sess.carryoverMessageCount, LastActivity: lastActivity})
+			saved.Chats = append(saved.Chats, telegramReloadChat{ChatID: id, Meta: sess.meta, History: sess.history, ActiveHistory: sess.activeHistory, ReplayBoundary: sess.replayBoundary, ReasoningEffort: sess.reasoningEffort, HandoverSelection: sess.reloadHandoverSelection(), PromptPersisted: sess.systemPromptPersisted, CarryoverContext: sess.carryoverContext, CarryoverLabel: sess.carryoverContextLabel, CarryoverCount: sess.carryoverMessageCount, LastActivity: lastActivity})
 			sess.mu.Unlock()
 		}
 		return process.SaveState(kind, saved)
@@ -223,7 +233,11 @@ func (m *telegramSessionMgr) resumeTelegramContinuations(ctx context.Context, bo
 		m.mu.Unlock()
 		if err := restart.Default.Go(ctx, func(ctx context.Context) {
 			defer m.releaseMessageSlot()
-			sess, err := m.getOrCreate(ctx, id)
+			resumeCtx := ctx
+			if saved.HandoverSelection != nil {
+				resumeCtx = WithTelegramSessionSelection(resumeCtx, *saved.HandoverSelection)
+			}
+			sess, err := m.getOrCreate(resumeCtx, id)
 			if err == nil {
 				err = m.streamReplyContinuation(ctx, bot, sess, id, core.Message{}, nil, saved)
 			}

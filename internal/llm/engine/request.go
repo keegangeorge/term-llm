@@ -325,7 +325,7 @@ func imageReferenceText(part core.Part) string {
 // know. It runs when a run starts and again when its history was compacted.
 func (e *Engine) prepareRequestContext(ctx context.Context, req *core.Request) {
 	req.TurnContext = core.TurnContext{}
-	if !e.provider.Capabilities().ToolCalls {
+	if !e.currentProvider().Capabilities().ToolCalls {
 		return
 	}
 	for _, spec := range req.Tools {

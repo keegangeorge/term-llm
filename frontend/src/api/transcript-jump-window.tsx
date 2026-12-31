@@ -844,15 +844,27 @@ export async function openTranscriptJumpWindow(
         if (!isNonNegInt(edgeRev)) {
           throw new Error('Transcript window response missing revision');
         }
-        if (edgeRev < latest.rev) {
-          store.selectionStore.updateTranscriptJump(
-            patchWindow(latest, {
-              loadingEdge: null,
-              errorEdge: direction,
-              errorKind: 'stale',
-              errorMessage: 'Transcript changed — Back to latest',
-            }),
-          );
+        if (edgeRev !== latest.rev) {
+          if (edgeRev > latest.rev) {
+            const reopened = await openTranscriptJumpWindow(
+              store,
+              sessionId,
+              epoch,
+              targetId,
+              { rev: edgeRev },
+              store.selectionStore.beginTranscriptJumpRequest(),
+            );
+            if (reopened.ok) return 'loaded';
+            if (reopened.mode === 'aborted' || !currentOwnedWindow()) {
+              clearLoading();
+              return 'aborted';
+            }
+          }
+          clearLoading({
+            errorEdge: direction,
+            errorKind: 'stale',
+            errorMessage: 'Transcript changed — Back to latest',
+          });
           return 'stale';
         }
 
@@ -898,7 +910,6 @@ export async function openTranscriptJumpWindow(
         if (!stillCurrent) return 'aborted';
         store.selectionStore.updateTranscriptJump(
           patchWindow(stillCurrent, {
-            rev: Math.max(stillCurrent.rev, edgeRev),
             turns: merged.turns,
             messages: nextMessages,
             hasMoreBefore: merged.hasMoreBefore,

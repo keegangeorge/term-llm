@@ -56,7 +56,7 @@ func (rt *serveRuntime) prepareRunContext(ctx context.Context, collaboration too
 	}
 	model, effort := strings.TrimSpace(req.Model), strings.TrimSpace(req.ReasoningEffort)
 	if model == "" {
-		model = strings.TrimSpace(rt.defaultModel)
+		model = strings.TrimSpace(rt.selection().Model)
 	}
 	model, effort = normalizeProviderModelEffort(runtimeProviderKey(rt), model, effort)
 	if model != "" {

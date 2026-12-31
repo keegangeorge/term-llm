@@ -22,7 +22,7 @@ func (s *LoggingStore) UpdateWithContextEstimate(ctx context.Context, sess *Sess
 }
 
 func (s *SQLiteStore) UpdateWithContextEstimate(ctx context.Context, sess *Session) error {
-	return s.update(ctx, sess, true)
+	return s.update(ctx, s.db, sess, true)
 }
 
 // UpdateContextEstimate replaces the token count and matching window together.

@@ -15,7 +15,6 @@ func TestParseCodeModeData(t *testing.T) {
 		name    string
 		raw     string
 		members []Member
-		tools   []Definition
 		opts    CodeOptions
 	}{
 		{
@@ -25,25 +24,23 @@ func TestParseCodeModeData(t *testing.T) {
 				{ID: "w01", Agent: "developer", Prompt: "Suggest a test."},
 				{ID: "w02", Agent: "developer", Prompt: "Suggest a test."},
 			},
-			tools: []Definition{{Name: "board_read"}, {Name: "board_post"}},
-			opts:  CodeOptions{Label: "Tests", Concurrency: 2, MaxTurns: 3},
+			opts: CodeOptions{Label: "Tests", Concurrency: 2, MaxTurns: 3},
 		},
 		{
 			name: "mixed agent and model precedence",
 			raw: `{"model":" openai:default ","agents":[
 				{"agent":"codebase","prompt":"Trace ownership.","model":" anthropic:override "},
 				{"agent":"developer","prompt":"Suggest a test.","count":2}
-			],"tools":["board_post"]}`,
+			]}`,
 			members: []Member{
 				{ID: "w01", Agent: "codebase", Model: "anthropic:override", Prompt: "Trace ownership."},
 				{ID: "w02", Agent: "developer", Model: "openai:default", Prompt: "Suggest a test."},
 				{ID: "w03", Agent: "developer", Model: "openai:default", Prompt: "Suggest a test."},
 			},
-			tools: []Definition{{Name: "board_post"}},
 		},
 		{
-			name:    "explicit empty tools",
-			raw:     `{"agents":[{"agent":"developer","prompt":"Work independently."}],"tools":[],"concurrency":0,"max_turns":0}`,
+			name:    "explicit zero limits",
+			raw:     `{"agents":[{"agent":"developer","prompt":"Work independently."}],"concurrency":0,"max_turns":0}`,
 			members: []Member{{ID: "w01", Agent: "developer", Prompt: "Work independently."}},
 		},
 	} {
@@ -53,8 +50,8 @@ func TestParseCodeModeData(t *testing.T) {
 			if plan.Source != "" || opts != tc.opts || !reflect.DeepEqual(plan.Members, tc.members) {
 				t.Errorf("got source %q, options %+v, members %+v; want no source, options %+v, members %+v", plan.Source, opts, plan.Members, tc.opts, tc.members)
 			}
-			if !(len(plan.Tools) == 0 && len(tc.tools) == 0) && !reflect.DeepEqual(plan.Tools, tc.tools) {
-				t.Errorf("tools = %+v, want %+v", plan.Tools, tc.tools)
+			if want := []Definition{{Name: "board_read"}, {Name: "board_post"}}; !reflect.DeepEqual(plan.Tools, want) {
+				t.Errorf("tools = %+v, want %+v", plan.Tools, want)
 			}
 		})
 	}
@@ -63,7 +60,7 @@ func TestParseCodeModeData(t *testing.T) {
 func TestParseCodeModeSourceTool(t *testing.T) {
 	const source = `
 const agents = ['Trace ownership.', 'Suggest a test.'].map(prompt => ({agent: 'developer', prompt}));
-export default {agents, tools: ['board_post', {
+export default {agents, tools: [{
   name: 'bump', description: 'Increment a shared counter.',
   parameters: {type: 'object', properties: {}},
   execute(args, ctx) { ctx.state.n = (ctx.state.n || 0) + 1; return {n: ctx.state.n}; },
@@ -77,7 +74,7 @@ export default {agents, tools: ['board_post', {
 		{ID: "w01", Agent: "developer", Model: "openai:default", Prompt: "Trace ownership."},
 		{ID: "w02", Agent: "developer", Model: "openai:default", Prompt: "Suggest a test."},
 	}
-	wantTools := []Definition{{Name: "board_post"}, {
+	wantTools := []Definition{{Name: "board_read"}, {Name: "board_post"}, {
 		Name:        "bump",
 		Description: "Increment a shared counter.",
 		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
@@ -115,15 +112,13 @@ func TestParseCodeModeRejectsInvalidInputs(t *testing.T) {
 		{"assignment blank prompt", `{"agents":[{"agent":"developer","prompt":" "}]}`},
 		{"source with agents", `{` + source + `,` + data + `}`},
 		{"source with empty agents", `{` + source + `,"agents":[]}`},
-		{"source with empty tools", `{` + source + `,"tools":[]}`},
+		{"source with tools", `{` + source + `,"tools":["board_read"]}`},
 		{"source is not a file", `{"source":"swarm.js"}`},
 		{"source requests permissions", `{"source":"export default {agents:[{agent:'developer',prompt:'Suggest a test.'}],read_dirs:['.']}"}`},
 		{"null source", `{"source":null}`},
 		{"null model", `{` + data + `,"model":null}`},
-		{"null tools", `{` + data + `,"tools":null}`},
-		{"unknown data tool", `{` + data + `,"tools":["read_file"]}`},
-		{"duplicate data tool", `{` + data + `,"tools":["board_read","board_read"]}`},
-		{"data tool descriptor", `{` + data + `,"tools":[{"name":"bump","description":"Increment"}]}`},
+		{"board opt-out", `{` + data + `,"tools":[]}`},
+		{"board subset", `{` + data + `,"tools":["board_read"]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, _, err := ParseCodeMode(t.Context(), json.RawMessage(tc.raw)); err == nil {

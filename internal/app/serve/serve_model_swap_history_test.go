@@ -114,7 +114,7 @@ func checkModelSwapContextWindow(t *testing.T, path string) {
 	}
 	srv.runtimeFactory = func(context.Context, serveRuntimeRequest) (*serveRuntime, error) { return candidate, nil }
 	if path == "storage error" {
-		srv.store = rejectSwapContextStore{Store: store}
+		srv.store = rejectSwapContextStore{store}
 	}
 	plan := responseModelSwapPlan{enabled: true, previousProvider: providerKey, previousModel: "sonnet", requestedProvider: providerKey, requestedModel: "opus"}
 	input := []core.Message{core.UserText("continue")}
@@ -170,8 +170,12 @@ func checkModelSwapContextWindow(t *testing.T, path string) {
 
 var errSwapContextWrite = errors.New("swap context write failed")
 
-type rejectSwapContextStore struct{ session.Store }
+// rejectSwapContextStore refuses the write that puts a switch into effect.
+type rejectSwapContextStore struct{ *session.SQLiteStore }
 
-func (rejectSwapContextStore) UpdateWithContextEstimate(context.Context, *session.Session) error {
-	return errSwapContextWrite
+func (s rejectSwapContextStore) UpdateStreamingMessageWithTranscriptRev(ctx context.Context, id string, row *session.Message, final bool) (int64, error) {
+	if marker, ok := core.ParseModelSwapMarker(row.ToLLMMessage()); ok && marker.Status == core.ModelSwapSucceeded {
+		return 0, errSwapContextWrite
+	}
+	return s.SQLiteStore.UpdateStreamingMessageWithTranscriptRev(ctx, id, row, final)
 }

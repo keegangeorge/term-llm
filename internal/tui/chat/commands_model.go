@@ -583,7 +583,7 @@ func (m *Model) switchEffortStateOnly(resolved effortSwitchResolution, deferMark
 			FromModel:    oldModel,
 			ToProvider:   resolved.provider,
 			ToModel:      resolved.targetModel,
-			Status:       "started",
+			Status:       core.ModelSwapSucceeded,
 		}
 		if deferMarker {
 			m.deferModelSwitchMarker(marker)

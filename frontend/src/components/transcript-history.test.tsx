@@ -2,6 +2,7 @@ import { convertServerMessages } from '../domain/transcript';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/preact';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreContext } from '../app/context';
+import type { Message } from '../domain/types';
 import { AppStore } from '../stores/app-store';
 import { testConfig, testSession } from '../stores/store-test-fixtures';
 import { Transcript } from './Transcript';
@@ -97,6 +98,59 @@ describe('infinite transcript scroll', () => {
     growth += 10;
     resize();
     expect(viewport.scrollTop).toBe(1480);
+  });
+
+  it('keeps a reader in a live answer in place when the handover briefing is inserted above', async () => {
+    const store = setup([]);
+    const session = store.activeSession.value!;
+    const row = (id: string, role: Message['role'], extra: Partial<Message> = {}): Message => ({
+      id,
+      role,
+      content: id,
+      created: 1,
+      ...extra,
+    });
+    const swap = (swapStatus: string) =>
+      row('swap', 'model-swap', {
+        boundaryId: 'resp:model-swap',
+        swapStatus,
+        swapStrategy: 'handover',
+        fromModel: 'old',
+        toModel: 'new',
+      });
+    const trigger = row('trigger', 'user', { durableRowId: 4 });
+    // A live answer has no stored row, and gets a new ID when it is stored.
+    const show = (messages: Message[]) => {
+      store.sessions.value = [{ ...session, messages }];
+    };
+    show([trigger, swap('started'), row('live', 'assistant')]);
+    const { container } = mount(store);
+    const viewport = container.querySelector<HTMLElement>('#chatScroll')!;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const id = this.dataset.messageId;
+      if (!id) return { top: 0, bottom: 500, height: 500 } as DOMRect;
+      const briefing = container.querySelector('[data-message-id="briefing"]') ? 110 : 0;
+      const [start, height] =
+        id === 'briefing' ? [0, 110] : id === 'trigger' ? [briefing, 50] : [briefing + 100, 5000];
+      return {
+        top: start - viewport.scrollTop,
+        bottom: start + height - viewport.scrollTop,
+        height,
+      } as DOMRect;
+    });
+    viewport.scrollTop = 2000;
+    fireEvent.wheel(viewport, { deltaY: -100 });
+    act(() =>
+      show([
+        row('briefing', 'user', { durableRowId: 8 }),
+        trigger,
+        swap('succeeded'),
+        row('stored', 'assistant', { durableRowId: 6 }),
+      ]),
+    );
+    expect(viewport.scrollTop).toBe(2110);
   });
 
   it('loads older server bodies on intersection without requiring a click', async () => {

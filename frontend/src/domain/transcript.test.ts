@@ -877,6 +877,163 @@ describe('transcript domain', () => {
     });
   });
 
+  it('preserves persisted refusal metadata on model_swap and reconciles without adding a second row', () => {
+    const durable = convertServerMessages([
+      {
+        id: 11,
+        sequence: 11,
+        role: 'event',
+        parts: [
+          {
+            type: 'model_swap',
+            text: 'legacy refusal switch text',
+            model_swap: {
+              boundary_id: 'r1:model-switch:1',
+              from_provider: 'chatgpt',
+              from_model: 'gpt-6.2-sol-medium',
+              to_provider: 'claude-bin',
+              to_model: 'opus-max',
+              strategy: 'refusal',
+              status: 'succeeded',
+              refusal: {
+                type: 'cyber',
+                code: 'cyber_policy',
+                message: 'This content was flagged for possible cybersecurity risk.',
+              },
+            },
+          },
+        ],
+      },
+    ]);
+
+    expect(durable).toHaveLength(1);
+    expect(durable[0]).toMatchObject({
+      role: 'model-swap',
+      boundaryId: 'r1:model-switch:1',
+      fromProvider: 'chatgpt',
+      fromModel: 'gpt-6.2-sol-medium',
+      toProvider: 'claude-bin',
+      toModel: 'opus-max',
+      swapStatus: 'succeeded',
+      swapStrategy: 'refusal',
+      refusal: {
+        type: 'cyber',
+        code: 'cyber_policy',
+        message: 'This content was flagged for possible cybersecurity risk.',
+      },
+    });
+
+    const merged = mergeDurableProjection(durable, [
+      {
+        id: 'r1:model-switch:1',
+        role: 'model-swap',
+        content: '',
+        created: 100,
+        responseId: 'r1',
+        eventSequence: 4,
+        boundaryId: 'r1:model-switch:1',
+        fromProvider: 'chatgpt',
+        fromModel: 'gpt-6.2-sol-medium',
+        toProvider: 'claude-bin',
+        toModel: 'opus-max',
+        swapStatus: 'succeeded',
+        swapStrategy: 'refusal',
+        refusal: {
+          type: 'cyber',
+          code: 'cyber_policy',
+          message: 'This content was flagged for possible cybersecurity risk.',
+        },
+      },
+    ]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({
+      id: 'srv_11',
+      serverSeq: 11,
+      boundaryId: 'r1:model-switch:1',
+      swapStrategy: 'refusal',
+      refusal: {
+        type: 'cyber',
+        code: 'cyber_policy',
+        message: 'This content was flagged for possible cybersecurity risk.',
+      },
+    });
+
+    // If a durable row arrives without refusal metadata yet, live overlay preserves it.
+    const overlaid = mergeDurableProjection(
+      [{ ...durable[0], swapStrategy: '', refusal: undefined }],
+      [
+        {
+          id: 'r1:model-switch:1',
+          role: 'model-swap',
+          content: '',
+          created: 100,
+          responseId: 'r1',
+          eventSequence: 4,
+          boundaryId: 'r1:model-switch:1',
+          fromProvider: 'chatgpt',
+          fromModel: 'gpt-6.2-sol-medium',
+          toProvider: 'claude-bin',
+          toModel: 'opus-max',
+          swapStatus: 'succeeded',
+          swapStrategy: 'refusal',
+          refusal: { type: 'policy', code: 'invalid_prompt' },
+        },
+      ],
+    );
+    expect(overlaid).toHaveLength(1);
+    expect(overlaid[0]).toMatchObject({
+      swapStrategy: 'refusal',
+      refusal: { type: 'policy', code: 'invalid_prompt' },
+    });
+  });
+
+  it('preserves spawn_agent model_handover on reload', () => {
+    const messages = convertServerMessages([
+      {
+        id: 1,
+        sequence: 0,
+        role: 'assistant',
+        parts: [{ type: 'tool_call', tool_call_id: 'spawn-1', tool_name: 'spawn_agent' }],
+      },
+      {
+        id: 2,
+        sequence: 1,
+        role: 'tool',
+        parts: [
+          {
+            type: 'tool_result',
+            tool_call_id: 'spawn-1',
+            tool_name: 'spawn_agent',
+            spawn_agent: {
+              agent_name: 'developer',
+              session_id: 'child-1',
+              handle: 'ak7m4',
+              label: 'Audit auth',
+              model_handover: {
+                from_provider: 'chatgpt',
+                from_model: 'gpt-6.2-sol-medium',
+                to_provider: 'claude-bin',
+                to_model: 'opus-max',
+                refusal: { type: 'cyber', code: 'cyber_policy' },
+              },
+            },
+          },
+        ],
+      },
+    ]);
+    expect(messages[0].tools?.[0]?.subagent).toMatchObject({
+      agentName: 'developer',
+      childSessionId: 'child-1',
+      modelHandover: {
+        fromProvider: 'chatgpt',
+        fromModel: 'gpt-6.2-sol-medium',
+        toProvider: 'claude-bin',
+        toModel: 'opus-max',
+        refusal: { type: 'cyber', code: 'cyber_policy' },
+      },
+    });
+  });
+
   it('keeps durable spawn_agent calls running until their result arrives', () => {
     const call = {
       id: 1,
@@ -1588,8 +1745,76 @@ describe('transcript domain', () => {
       },
     ];
 
-    expect(mergeDurableProjection(durable, projected)).toEqual(durable);
+    expect(mergeDurableProjection(durable, projected)).toEqual([
+      { ...durable[0], responseId: 'r1' },
+    ]);
   });
+
+  it.each(['succeeded', 'cancelled', 'interrupted', ''])(
+    'keeps a saved %s outcome over a stale started projection',
+    (swapStatus) => {
+      const marker = {
+        id: 'durable',
+        durableRowId: 10,
+        role: 'model-swap' as const,
+        content: 'settled',
+        created: 1,
+        boundaryId: 'r1:model-swap',
+        swapStatus,
+        swapStrategy: 'handover',
+      };
+      expect(
+        mergeDurableProjection(
+          [marker],
+          [
+            {
+              ...marker,
+              id: 'live',
+              content: 'trying',
+              swapStatus: 'started',
+              swapStrategy: 'naive',
+            },
+          ],
+        ),
+      ).toEqual([marker]);
+    },
+  );
+
+  it.each(['failed', 'cancelled'])(
+    'lets a %s rollback supersede success but never the reverse',
+    (swapStatus) => {
+      const saved = {
+        id: 'durable',
+        durableRowId: 10,
+        role: 'model-swap' as const,
+        content: 'changed',
+        created: 1,
+        boundaryId: 'toolrun_x:model-switch:1',
+        swapStatus: 'succeeded',
+      };
+      const rolledBack = {
+        ...saved,
+        id: 'live',
+        responseId: 'r1',
+        content: 'rolled back',
+        swapStatus,
+        eventSequence: 5,
+      };
+      expect(mergeDurableProjection([saved], [rolledBack])).toEqual([
+        expect.objectContaining({
+          id: saved.id,
+          durableRowId: 10,
+          responseId: 'r1',
+          swapStatus,
+          content: 'rolled back',
+        }),
+      ]);
+      const durableRollback = { ...saved, swapStatus, content: 'rolled back' };
+      expect(
+        mergeDurableProjection([durableRollback], [{ ...saved, id: 'live', responseId: 'r1' }]),
+      ).toEqual([{ ...durableRollback, responseId: 'r1' }]);
+    },
+  );
 
   it('adopts an exact durable compaction at its ordered live stream position', () => {
     const durable: Message[] = [

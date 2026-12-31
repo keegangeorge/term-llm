@@ -16,15 +16,16 @@ import (
 // env.Compact's isolated summarizer when that fails.
 func (c *runCompactionController) compactCached(messages []core.Message) (*CompactionResult, error) {
 	messages = core.StripEphemeralMessages(messages)
+	provider := c.engine.currentProvider()
 	return c.compactInlineOr(messages, func() (*CompactionResult, error) {
-		return env.Compact(c.ctx, c.engine.provider, c.req.Model, c.systemPrompt, nonSystemMessages(messages), *c.config)
+		return env.Compact(c.ctx, provider, c.req.Model, c.systemPrompt, nonSystemMessages(messages), *c.config)
 	})
 }
 
 func (c *runCompactionController) compactInlineOr(messages []core.Message, fallback func() (*CompactionResult, error)) (*CompactionResult, error) {
 	// CLI providers can wait for local tool execution inside Stream. The
 	// isolated summary does not expose the main turn's tools or resume state.
-	if c.req.Persistent != nil || c.req.SwarmModel != "" || c.engine.provider.Capabilities().InlineToolLoop {
+	if c.req.Persistent != nil || c.req.SwarmModel != "" || c.engine.currentProvider().Capabilities().InlineToolLoop {
 		return fallback()
 	}
 	result, inlineUsage, err := c.compactInline(messages)
@@ -81,13 +82,13 @@ func (e *Engine) CompactConversation(ctx context.Context, req core.Request, conf
 		return fallback()
 	}
 	turn := *last
-	turn.Messages = req.Messages
+	turn.Messages = core.FilterConversationMessages(req.Messages)
 	e.prepareRequestContext(ctx, &turn)
 	turn.TurnContext = last.TurnContext // Nothing is news to a run that's over.
 	c := &runCompactionController{engine: e, ctx: ctx, req: &turn, cachedTurn: true, config: &config, systemPrompt: firstSystemText(req.Messages)}
 	result, err = c.compactInlineOr(turn.Messages, fallback)
 	if err == nil {
-		resetProviderConversation(e.provider)
+		resetProviderConversation(e.currentProvider())
 	}
 	return result, err
 }
@@ -126,9 +127,10 @@ func (c *runCompactionController) compactInline(messages []core.Message) (*Compa
 	} else {
 		projected = c.engine.prepareRunProviderRequest(c.ctx, req, c.recall, true)
 	}
-	stream, err := c.engine.provider.Stream(briefCtx, projected)
+	provider := c.engine.currentProvider()
+	stream, err := provider.Stream(briefCtx, projected)
 	if err != nil {
-		resetProviderConversation(c.engine.provider)
+		resetProviderConversation(provider)
 		return nil, core.Usage{}, fmt.Errorf("inline compaction stream: %w", err)
 	}
 	sawToolCall := false
@@ -153,12 +155,12 @@ func (c *runCompactionController) compactInline(messages []core.Message) (*Compa
 	// Whatever happens next, the provider's conversation state must not
 	// continue from the brief exchange: apply resets it on success.
 	if err != nil {
-		resetProviderConversation(c.engine.provider)
+		resetProviderConversation(provider)
 		return nil, collected.Usage, fmt.Errorf("inline compaction recv: %w", err)
 	}
 	brief := continuationBriefFromTextAndReasoning(collected.Text, collected.ReasoningSummary)
 	if brief == "" || sawToolCall {
-		resetProviderConversation(c.engine.provider)
+		resetProviderConversation(provider)
 		return nil, collected.Usage, errCompactionBriefUnusable
 	}
 	nonSystem := core.SanitizeToolHistory(nonSystemMessages(messages))

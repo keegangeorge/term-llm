@@ -1,0 +1,197 @@
+.message.model-swap-divider {
+  align-self: stretch;
+  width: 100%;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.75rem;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.message.model-swap-divider.has-refusal {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.5rem;
+}
+
+.model-swap-divider-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+}
+
+.model-swap-refusal {
+  border: 1px solid var(--state-active-border);
+  border-radius: var(--radius-lg);
+  background: var(--state-active-bg);
+  color: var(--text);
+  font-size: 0.84rem;
+  line-height: 1.45;
+  padding: 0.55rem 0.75rem;
+}
+
+.model-swap-refusal-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.model-swap-refusal-icon {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+  margin-top: 0.14rem;
+  color: var(--accent-amber);
+}
+
+.model-swap-refusal-summary {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.model-swap-refusal-model {
+  font-weight: 600;
+}
+
+.model-swap-refusal-type {
+  color: var(--accent-amber);
+  font-weight: 500;
+}
+
+.model-swap-refusal-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex: none;
+  margin: -0.15rem -0.35rem -0.15rem auto;
+  padding: 0.15rem 0.45rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.model-swap-refusal-toggle:focus-visible {
+  outline: 2px solid var(--accent-amber);
+  outline-offset: 2px;
+  color: var(--text);
+}
+
+.model-swap-refusal-chevron {
+  width: 0.85rem;
+  height: 0.85rem;
+  flex: none;
+}
+
+.model-swap-refusal-toggle[aria-expanded='true'] .model-swap-refusal-chevron {
+  transform: rotate(180deg);
+}
+
+@media (hover: hover) {
+  .model-swap-refusal-toggle:hover {
+    background: color-mix(in oklab, var(--accent-amber) 14%, transparent);
+    color: var(--text);
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .model-swap-refusal-toggle {
+    min-height: 2rem;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .model-swap-refusal-chevron {
+    transition: transform 0.14s;
+  }
+}
+
+.model-swap-refusal-details {
+  margin-top: 0.45rem;
+  padding-top: 0.45rem;
+  padding-inline-start: 1.5rem;
+  border-top: 1px solid color-mix(in oklab, var(--accent-amber) 24%, transparent);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.model-swap-refusal-message {
+  margin: 0;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
+.model-swap-refusal-code {
+  margin-top: 0.3rem;
+  font-size: 0.74rem;
+}
+
+.model-swap-refusal-code code {
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  color: var(--text);
+}
+
+.model-swap-line {
+  min-width: 1.5rem;
+  flex: 1;
+  border-top: 1px solid var(--border-strong);
+}
+
+.model-swap-label {
+  display: inline-flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0.45rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.model-swap-from {
+  color: var(--text-muted);
+}
+
+.model-swap-arrow {
+  color: var(--text-muted);
+}
+
+.model-swap-to {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.model-swap-sep,
+.model-swap-detail {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+
+.message.model-swap-divider.failed .model-swap-arrow,
+.message.model-swap-divider.failed .model-swap-to,
+.message.model-swap-divider.failed .model-swap-detail {
+  color: var(--error-text);
+}
+
+@media (width <= 640px) {
+  .message.model-swap-divider,
+  .model-swap-divider-row {
+    gap: 0.5rem;
+  }
+
+  .model-swap-label {
+    flex-wrap: wrap;
+    gap: 0.25rem 0.4rem;
+  }
+}
