@@ -434,7 +434,10 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 		// Vite 8.4.6 (Rolldown 1.6.0) emits smaller but less compressible JS from
 		// the same source: 457.01/156.04 to 455.97/157.56 kB. Keep the raw cap;
 		// raise gzip by that growth only.
-		"dist/proxy.js":  {raw: 457_500, gzip: 157_700},
+		// Provider/model refusal preview and per-client grant warnings take
+		// the standalone JS from 456.05/157.58 to 457.88/158.20 kB.
+		// Use existing raw headroom first; keep CSS and the two-file contract.
+		"dist/proxy.js":  {raw: 458_000, gzip: 158_300},
 		"dist/proxy.css": {raw: 122_000, gzip: 25_000},
 	}
 	for name, budget := range budgets {

@@ -4,6 +4,7 @@ import type {
   ProxyValidatedProviderConfig,
 } from '../src/api/proxy-client';
 import { hasStallGuardConfig } from './client-config-draft';
+import { modelRefusalRules } from './client-config-refusal';
 import { button, el, field, select } from './dom';
 
 export interface ClientConfigPreviewOptions {
@@ -79,6 +80,14 @@ export function clientConfigPreview(opts: ClientConfigPreviewOptions): HTMLEleme
 
   const advertised = result.advertised;
   const advertisedYAML = result.advertised_yaml.trim();
+  if (advertised && (advertised.on_refusal || modelRefusalRules(advertised).length)) {
+    const note = el(
+      'p',
+      'If a request is retried after a refusal, the new provider receives the conversation, including earlier tool results.',
+    );
+    note.className = 'cc-preview-note';
+    root.append(note);
+  }
   if (!advertised || !advertisedYAML) {
     const empty = el('p', 'Clients receive no settings for this provider.');
     empty.className = 'cc-preview-empty';

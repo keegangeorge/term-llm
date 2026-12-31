@@ -985,11 +985,15 @@ test('Clients preserves legacy partial approvals and edits only explicit provide
 });
 
 test('Client config keeps upstream headers out of the discovery preview', async ({ page }) => {
-  const yaml = readFileSync(
-    resolve(import.meta.dirname, '../../internal/proxyprofile/testdata/cdck_mom.yml'),
-    'utf8',
-  );
+  const target = 'opencode-go:deepseek-v4.1-flash-max';
+  const yaml =
+    `on_refusal: ${target}\n` +
+    readFileSync(
+      resolve(import.meta.dirname, '../../internal/proxyprofile/testdata/cdck_mom.yml'),
+      'utf8',
+    );
   const advertised = {
+    on_refusal: { default: target },
     type: 'vllm',
     model: 'CDCK/MoM',
     models: [
@@ -1040,7 +1044,14 @@ test('Client config keeps upstream headers out of the discovery preview', async 
   await page.route(api + 'provider-config/schema', (route) =>
     route.fulfill({
       json: {
-        fields: [],
+        fields: [
+          {
+            scope: 'provider',
+            path: 'on_refusal.default',
+            category: 'Refusal handover',
+            kind: 'string',
+          },
+        ],
         limits: { models: 256, reasoning_efforts: 32, headers: 32 },
         effort_suggestions: ['none', 'low', 'medium', 'xhigh'],
         provider_types: ['vllm'],
@@ -1056,6 +1067,8 @@ test('Client config keeps upstream headers out of the discovery preview', async 
   });
   await page.goto('http://proxy.test/_proxy/?tab=routes');
   const detail = await openProvider(page, id, 'config');
+  await expect(detail.getByRole('textbox', { name: 'on_refusal.default' })).toHaveValue(target);
+  await expect(detail.getByRole('status')).toContainText('opencode-go');
   await expect(detail.getByText('qwen-flash-next', { exact: true }).first()).toBeVisible();
   await expect(page.locator('body')).toHaveJSProperty(
     'scrollWidth',
@@ -1063,6 +1076,8 @@ test('Client config keeps upstream headers out of the discovery preview', async 
   );
   await detail.getByRole('button', { name: 'Client preview' }).click();
   await expect(detail.locator('pre')).toContainText('default_reasoning_effort: xhigh');
+  await expect(detail.locator('pre')).toContainText(`on_refusal: ${target}`);
+  await expect(detail.getByRole('status')).toContainText('opencode-go');
   await expect(detail).not.toContainText('X-Discourse-AI-Site');
   await expect(page.locator('body')).toHaveJSProperty(
     'scrollWidth',

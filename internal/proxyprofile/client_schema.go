@@ -154,6 +154,14 @@ var clientSchemaMetadata = map[schemaFieldKey]schemaFieldMeta{
 	{ClientConfigScopeModel, "thinking_param"}:    {category: "Model overrides"},
 	{ClientConfigScopeModel, "vision_via"}:        {category: "Model overrides"},
 
+	// Refusal handover
+	{ClientConfigScopeProvider, "on_refusal.cyber"}:   {category: "Refusal handover"},
+	{ClientConfigScopeProvider, "on_refusal.policy"}:  {category: "Refusal handover"},
+	{ClientConfigScopeProvider, "on_refusal.default"}: {category: "Refusal handover"},
+	{ClientConfigScopeModel, "on_refusal.cyber"}:      {category: "Refusal handover"},
+	{ClientConfigScopeModel, "on_refusal.policy"}:     {category: "Refusal handover"},
+	{ClientConfigScopeModel, "on_refusal.default"}:    {category: "Refusal handover"},
+
 	// Model stall guard (primary)
 	{ClientConfigScopeModel, "stall_guard.enabled"}:    {category: "Stall guard", primary: true},
 	{ClientConfigScopeModel, "stall_guard.shadow"}:     {category: "Stall guard", primary: true},

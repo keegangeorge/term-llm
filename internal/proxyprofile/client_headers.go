@@ -3,7 +3,6 @@ package proxyprofile
 import (
 	"fmt"
 	"net/http"
-	"slices"
 	"sort"
 	"strings"
 
@@ -86,30 +85,6 @@ func (c ClientProviderConfig) validateHeaders() error {
 		seen[lower] = true
 	}
 	return nil
-}
-
-// AdvertisedFor returns a fresh copy of the config projected for a client
-// advertising the given discovery capabilities. Proxy-only upstream headers are
-// always omitted; stall_guard blocks are included only when caps includes
-// StallGuardDiscoveryCapability. Returns nil when c is nil or nothing remains.
-func (c *ClientProviderConfig) AdvertisedFor(caps map[string]bool) *ClientProviderConfig {
-	if c == nil {
-		return nil
-	}
-	// The published snapshot is immutable. Copy only what redaction changes.
-	out := *c
-	out.Headers = nil
-	if !caps[StallGuardDiscoveryCapability] {
-		out.StallGuard = nil
-		out.Models = slices.Clone(c.Models)
-		for i := range out.Models {
-			out.Models[i].StallGuard = nil
-		}
-	}
-	if out.IsZero() {
-		return nil
-	}
-	return &out
 }
 
 // MergeUpstreamHeaders returns route headers plus this provider's static

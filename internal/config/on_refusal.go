@@ -6,7 +6,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"unicode"
+
+	"github.com/term-llm/term-llm/internal/providerspec"
 )
 
 // RefusalHandoverConfig configures provider:model handover targets when a
@@ -154,25 +155,6 @@ func parseRefusalHandoverEntry(key string, raw any) (string, error) {
 	}
 }
 
-func parseRefusalTarget(raw string) (provider, model string, hasModel bool, err error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", "", false, fmt.Errorf("target must not be empty")
-	}
-	p, m, hasColon := strings.Cut(trimmed, ":")
-	p = strings.ToLower(strings.TrimSpace(p))
-	if p == "" || strings.IndexFunc(p, unicode.IsSpace) >= 0 {
-		return "", "", false, fmt.Errorf("invalid target %q: expected provider or provider:model", raw)
-	}
-	if hasColon {
-		m = strings.TrimSpace(m)
-		if m == "" || strings.IndexFunc(m, unicode.IsSpace) >= 0 {
-			return "", "", false, fmt.Errorf("invalid target %q: model must be non-empty without whitespace", raw)
-		}
-	}
-	return p, m, hasColon, nil
-}
-
 func (c *Config) validateOnRefusal() error {
 	if c == nil {
 		return nil
@@ -225,7 +207,7 @@ func (c *Config) validateRefusalBlock(block *RefusalHandoverConfig, path, srcPro
 }
 
 func (c *Config) validateRefusalTarget(path, raw, srcProvider string, srcEntry *ProviderModelConfig) error {
-	targetProvider, targetModel, hasModel, err := parseRefusalTarget(raw)
+	targetProvider, targetModel, hasModel, err := providerspec.ParseRefusalTarget(raw)
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
@@ -274,10 +256,30 @@ func (c *Config) validateRefusalTarget(path, raw, srcProvider string, srcEntry *
 	return nil
 }
 
+// HasRefusalRoutes reports whether config has local or discovered refusal blocks
+// that may need a runtime handover resolver.
+func (c *Config) HasRefusalRoutes() bool {
+	if c == nil {
+		return false
+	}
+	for _, pc := range c.Providers {
+		if pc.proxyRefusal != nil || (pc.OnRefusal != nil && !pc.OnRefusal.Disabled) {
+			return true
+		}
+		for _, model := range pc.ModelConfigs {
+			if model.OnRefusal != nil && !model.OnRefusal.Disabled {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // RefusalHandoverTarget looks up the configured handover (provider, model) for
 // a refused request on (provider, model) with the given normalized refusalType
-// ("cyber", "policy", or ""). It matches effort variants such as
-// "gpt-6.3-astra-high" to an entry configured for "gpt-6.3-astra".
+// ("cyber", "policy", or ""). Local blocks take precedence over discovered
+// blocks. Effort variants such as "gpt-6.3-astra-high" match a block configured
+// for "gpt-6.3-astra".
 func (c *Config) RefusalHandoverTarget(provider, model, refusalType string) (targetProvider, targetModel string, ok bool) {
 	if c == nil {
 		return "", "", false
@@ -296,35 +298,31 @@ func (c *Config) RefusalHandoverTarget(provider, model, refusalType string) (tar
 	if entry, found := matchRefusalModelConfig(pc.ModelConfigs, effectiveModel); found && entry.OnRefusal != nil {
 		block = entry.OnRefusal
 	}
+	discovered := block == nil
+	if discovered {
+		block = discoveredRefusalBlock(pc, effectiveModel)
+	}
 	if block == nil || block.Disabled {
 		return "", "", false
 	}
 
+	// Only an absent category inherits the default. An explicit off or an
+	// unavailable target must end selection, not try another route.
 	var raw string
 	switch strings.ToLower(strings.TrimSpace(refusalType)) {
 	case "cyber":
-		if block.Cyber != "" {
-			if isRefusalOff(block.Cyber) {
-				return "", "", false
-			}
-			raw = block.Cyber
-		}
+		raw = block.Cyber
 	case "policy":
-		if block.Policy != "" {
-			if isRefusalOff(block.Policy) {
-				return "", "", false
-			}
-			raw = block.Policy
-		}
+		raw = block.Policy
 	}
 	if raw == "" {
-		if block.Default == "" || isRefusalOff(block.Default) {
-			return "", "", false
-		}
 		raw = block.Default
 	}
+	if raw == "" || isRefusalOff(raw) {
+		return "", "", false
+	}
 
-	tp, tm, _, err := parseRefusalTarget(raw)
+	tp, tm, _, err := providerspec.ParseRefusalTarget(raw)
 	if err != nil {
 		return "", "", false
 	}
@@ -332,6 +330,9 @@ func (c *Config) RefusalHandoverTarget(provider, model, refusalType string) (tar
 		tm = effectiveProviderDefaultModel(c, tp)
 	}
 	if tp == provider && effectiveModel != "" && sameProviderModel(c, provider, effectiveModel, tm) {
+		return "", "", false
+	}
+	if discovered && !c.proxyRefusalTargetAvailable(provider, tp, tm) {
 		return "", "", false
 	}
 	return tp, tm, true

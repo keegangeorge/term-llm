@@ -27,6 +27,9 @@ const EmbeddingDefaultCapability = "embedding-default"
 // StallGuardDiscoveryCapability opts in to proxy-distributed stall guard policy.
 const StallGuardDiscoveryCapability = "stall-guard"
 
+// OnRefusalDiscoveryCapability opts in to proxy-distributed refusal handover.
+const OnRefusalDiscoveryCapability = "on-refusal"
+
 // Binding names a configuration API root and its corresponding credential.
 // An empty Key means the integration uses a delegated account or no vendor key.
 type Binding struct{ Root, Key string }

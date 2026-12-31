@@ -7,6 +7,7 @@ import type {
 import { hasStallGuardValues } from './client-config-draft';
 import { clientConfigEditor } from './client-config-editor';
 import { clientConfigReadonly } from './client-config-readonly';
+import { modelRefusalRules, refusalWarnings, renderRefusalWarnings } from './client-config-refusal';
 import { el, type UIContext } from './dom';
 import type { ProviderGroup } from './provider-groups';
 
@@ -29,6 +30,17 @@ function stallGuardSummary(config: ProxyProviderClientConfig): string | undefine
   return `stall guard ${mode}`;
 }
 
+function refusalHandoverSummary(config: ProxyProviderClientConfig): string | undefined {
+  const rules = Object.entries(config.on_refusal ?? {}).map(
+    ([kind, target]) => `${kind}: ${target}`,
+  );
+  const modelOverrides = modelRefusalRules(config).length;
+  if (modelOverrides > 0) {
+    rules.push(`${modelOverrides} model ${modelOverrides === 1 ? 'override' : 'overrides'}`);
+  }
+  return rules.length ? `refusal handover (${rules.join(', ')})` : undefined;
+}
+
 export function providerConfigSummary(config?: ProxyProviderClientConfig): string {
   if (!config) return 'None configured.';
   const parts: string[] = [];
@@ -45,6 +57,8 @@ export function providerConfigSummary(config?: ProxyProviderClientConfig): strin
   }
   const guard = stallGuardSummary(config);
   if (guard) parts.push(guard);
+  const refusal = refusalHandoverSummary(config);
+  if (refusal) parts.push(refusal);
   return parts.length ? parts.join(' · ') : 'Configured.';
 }
 
@@ -73,6 +87,12 @@ export function createProviderConfigSection(
   if (readonly) {
     if (group.config || group.config_yaml) {
       section.append(clientConfigReadonly(group));
+      const warnings = refusalWarnings(group.config ?? {}, group, state);
+      if (warnings.length) {
+        const box = el('div');
+        renderRefusalWarnings(box, warnings);
+        section.append(box);
+      }
     }
     return { element: section, activate() {} };
   }

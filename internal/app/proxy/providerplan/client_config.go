@@ -63,6 +63,7 @@ func ValidateClientConfigDraft(yamlRaw, cfgRaw json.RawMessage) (ClientConfigVal
 	}
 	advertised := cfg.AdvertisedFor(map[string]bool{
 		proxyprofile.StallGuardDiscoveryCapability: true,
+		proxyprofile.OnRefusalDiscoveryCapability:  true,
 	})
 	var advertisedYAML string
 	if advertised != nil {

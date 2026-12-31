@@ -204,6 +204,7 @@ it('renders static read-only view without interactive controls or extra API requ
     config: {
       type: 'vllm',
       model: 'CDCK/MoM',
+      on_refusal: { default: 'backup' },
       context_window: 300000,
       max_output_tokens: 30000,
       models: [
@@ -237,6 +238,7 @@ it('renders static read-only view without interactive controls or extra API requ
   expect(section.querySelector('table')?.textContent).toContain('qwen-flash-next');
   expect(section.querySelector('table')?.textContent).toContain('none, low, medium, xhigh');
   expect(section.querySelector('table')?.textContent).toContain('300,000 ctx / 30,000 out');
+  expect(section.textContent).toContain('“backup” has no enabled inference route');
   expect(section.textContent).toContain('Proxy only');
   expect(section.textContent).toContain('X-Discourse-AI-Site');
   expect(section.textContent).not.toContain('secret-free-value');

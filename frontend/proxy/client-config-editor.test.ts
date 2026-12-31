@@ -366,6 +366,38 @@ describe('client-config-editor', () => {
     );
   });
 
+  it('shows refusal handover warnings without blocking save', async () => {
+    const target = 'unavailable-provider';
+    const config: ProxyProviderClientConfig = { ...cdckConfig, on_refusal: { default: target } };
+    const yaml = `${cdckYAML}\non_refusal: ${target}`;
+    const api = new ProxyClient(vi.fn() as unknown as typeof fetch);
+    vi.spyOn(api, 'providerConfigSchema').mockResolvedValue(sampleSchema);
+    vi.spyOn(api, 'validateProviderConfig').mockResolvedValue({
+      config,
+      config_yaml: yaml,
+      advertised: null,
+      advertised_yaml: '',
+    });
+    const save = vi.spyOn(api, 'updateProviderConfig').mockResolvedValue({ revision: 5 });
+    const { context } = makeContext();
+    const editor = clientConfigEditor({
+      group: makeGroup(config, yaml),
+      state: makeState(4, config, yaml),
+      api,
+      context,
+    });
+    document.body.append(editor.element);
+    editor.activate();
+
+    const saveButton = () => getByRole(editor.element, 'button', { name: 'Save client config' });
+    await waitFor(() => {
+      expect(getByRole(editor.element, 'status')).toHaveTextContent(target);
+      expect(saveButton()).toBeEnabled();
+    });
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(save).toHaveBeenCalledWith(4, 'cdck', yaml));
+  });
+
   it('switches between visual and YAML via validate, keeps YAML text on error, and preserves unknown fields', async () => {
     const api = new ProxyClient(vi.fn() as unknown as typeof fetch);
     vi.spyOn(api, 'providerConfigSchema').mockResolvedValue(sampleSchema);

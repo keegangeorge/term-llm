@@ -65,10 +65,17 @@ func (s *Service) clientProviders(w http.ResponseWriter, caller Caller, caps map
 			continue
 		}
 		routes := byProvider[id]
-		providers = append(providers, clientProviderInfo{id, providerFamily(p, primary), routes, p.Client.AdvertisedFor(caps)})
+		providers = append(providers, clientProviderInfo{id, providerFamily(p, primary), routes, p.Client})
 		for _, r := range routes {
 			granted[r.Name] = id
 		}
+	}
+	var refusalTargets map[string]bool
+	if caps[proxyprofile.OnRefusalDiscoveryCapability] {
+		refusalTargets = refusalTargetGrants(providers)
+	}
+	for i := range providers {
+		providers[i].Config = providers[i].Config.AdvertisedForGrants(caps, refusalTargets)
 	}
 	defaults := make(map[string]clientProviderDefault)
 	for slot, name := range c.Defaults {

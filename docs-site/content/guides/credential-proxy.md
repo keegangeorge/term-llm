@@ -1048,6 +1048,38 @@ The proxy stores settings, not YAML formatting or comments. Saving does not
 change approvals. Restart clients to refresh discovery. With `--config`, edit
 `providers.<id>.client` in the operator file instead and reload it.
 
+#### Refusal handover for approved clients
+
+To distribute [refusal handover](/reference/providers-and-models/#hand-over-after-a-provider-refusal)
+settings, open **Client config** and look for **Refusal handover** under
+**Advanced settings**, or paste this into **Client config → YAML** on the source
+inference provider. In operator YAML, put the same settings under
+`providers.<id>.client`:
+
+```yaml
+on_refusal:
+  cyber: off
+  default: backup:approved-model
+models:
+  - id: sensitive-model
+    on_refusal: off
+```
+
+Use the target's exact proxy provider ID. A bare provider ID selects its
+default model. Each model can replace the provider rule entirely; omit its
+`on_refusal` to inherit, or set it to `off` (or `false`) to disable handover.
+
+The target must be an inference provider on the **same proxy**, already granted
+to the client and selected for proxy use. Saving this rule adds no grants and
+does not use local vendor credentials. The admin UI can warn about clients
+without target access without blocking the save. An unavailable target is
+`off` for that entry: it does not fall through to `default` or a lower-priority
+block. Local settings can override the discovered rule.
+
+**The target receives the conversation, including earlier tool results.** Only
+route to providers you trust with that data. Once a switch is recorded, a
+target failure does not switch the session back.
+
 #### Stall guard for approved clients
 
 The [stall guard](/reference/configuration/#stall-guard) runs on the client. In
@@ -1429,6 +1461,8 @@ Add `embedding-names` to receive [named embeddings providers](#embeddings-server
 and `embedding-default` to receive `defaults.embed`.
 Add `stall-guard` to receive provider and model [stall guard settings](#stall-guard-for-approved-clients).
 Without it the proxy omits both levels, even when a model has other settings.
+Add `on-refusal` to receive [refusal handover settings](#refusal-handover-for-approved-clients)
+at both levels. Without it, the proxy omits `on_refusal` and still advertises other settings.
 These capabilities do not grant route access.
 
 Discovery v1 (`/_proxy/client/v1/providers`) returns `410 Gone`. If v2 returns a

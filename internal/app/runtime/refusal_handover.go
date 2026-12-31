@@ -23,24 +23,10 @@ func CleanupEngineProvider(eng *engine.Engine, original core.Provider) {
 	}
 }
 
-func hasRefusalRoutes(cfg *config.Config) bool {
-	for _, pc := range cfg.Providers {
-		if pc.OnRefusal != nil && !pc.OnRefusal.Disabled {
-			return true
-		}
-		for _, model := range pc.ModelConfigs {
-			if model.OnRefusal != nil && !model.OnRefusal.Disabled {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // NewRefusalHandover snapshots configured routes. No target provider is built
 // until a refusal matches a route.
 func NewRefusalHandover(cfg *config.Config) engine.RefusalHandoverFunc {
-	if cfg == nil || !hasRefusalRoutes(cfg) {
+	if !cfg.HasRefusalRoutes() {
 		return nil
 	}
 	snapshot := CloneConfig(cfg)

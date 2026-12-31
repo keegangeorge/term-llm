@@ -226,6 +226,12 @@ export interface ProxyClientStallGuard {
   max_nudges?: number;
 }
 
+export interface ProxyClientOnRefusal {
+  default?: string;
+  cyber?: string;
+  policy?: string;
+}
+
 export interface ProxyClientResponsesConfig {
   reasoning_mode?: string;
   reasoning_context?: string;
@@ -262,6 +268,7 @@ export interface ProxyProviderClientModelObject {
   default_reasoning_effort?: string;
   vision_via?: string;
   stall_guard?: ProxyClientStallGuard;
+  on_refusal?: ProxyClientOnRefusal;
 }
 
 export type ProxyProviderClientModel = string | ProxyProviderClientModelObject;
@@ -311,6 +318,7 @@ export interface ProxyProviderClientConfig {
   num_predict?: number;
   headers?: Record<string, string>;
   stall_guard?: ProxyClientStallGuard;
+  on_refusal?: ProxyClientOnRefusal;
 }
 
 export type ProxyClientConfigFieldKind =

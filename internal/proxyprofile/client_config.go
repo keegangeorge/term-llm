@@ -78,6 +78,7 @@ type ClientModelEntry struct {
 	DefaultReasoningEffort string            `json:"default_reasoning_effort,omitempty" yaml:"default_reasoning_effort,omitempty"`
 	VisionVia              string            `json:"vision_via,omitempty" yaml:"vision_via,omitempty"`
 	StallGuard             *ClientStallGuard `json:"stall_guard,omitzero" yaml:"stall_guard,omitempty"`
+	OnRefusal              *ClientOnRefusal  `json:"on_refusal,omitempty" yaml:"on_refusal,omitempty"`
 }
 
 // The wire object has exactly the same fields, without the custom scalar codec.
@@ -95,7 +96,8 @@ func (m ClientModelEntry) IsSimple() bool {
 		len(m.ReasoningEfforts) == 0 &&
 		strings.TrimSpace(m.DefaultReasoningEffort) == "" &&
 		strings.TrimSpace(m.VisionVia) == "" &&
-		m.StallGuard.IsZero()
+		m.StallGuard.IsZero() &&
+		m.OnRefusal == nil
 }
 
 // DisplayName returns the alias when set, otherwise the model ID.
@@ -262,6 +264,7 @@ type ClientProviderConfig struct {
 	NumPredict                *int                    `json:"num_predict,omitempty" yaml:"num_predict,omitempty"`
 	Headers                   map[string]string       `json:"headers,omitempty" yaml:"headers,omitempty"`
 	StallGuard                *ClientStallGuard       `json:"stall_guard,omitzero" yaml:"stall_guard,omitempty"`
+	OnRefusal                 *ClientOnRefusal        `json:"on_refusal,omitempty" yaml:"on_refusal,omitempty"`
 }
 
 // IsZero reports whether no client config fields are set.
@@ -298,7 +301,10 @@ func (c ClientProviderConfig) Validate() error {
 	if err := c.validateLimits(); err != nil {
 		return err
 	}
-	return c.StallGuard.validate("stall_guard")
+	if err := c.StallGuard.validate("stall_guard"); err != nil {
+		return err
+	}
+	return c.OnRefusal.validate("on_refusal")
 }
 
 func (c ClientProviderConfig) validateTypeAndReasoning() error {
@@ -406,6 +412,9 @@ func (m ClientModelEntry) validate(idx int) error {
 	if err := m.StallGuard.validate(prefix + ".stall_guard"); err != nil {
 		return err
 	}
+	if err := m.OnRefusal.validate(prefix + ".on_refusal"); err != nil {
+		return err
+	}
 	defaultEffort := strings.ToLower(strings.TrimSpace(m.DefaultReasoningEffort))
 	if defaultEffort == "" {
 		return nil
@@ -496,6 +505,7 @@ var allowedProviderMappingKeys = map[string]bool{
 	"model_map":   true,
 	"headers":     true,
 	"stall_guard": true,
+	"on_refusal":  true,
 	"env":         true,
 	"proxy":       true,
 }

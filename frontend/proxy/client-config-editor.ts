@@ -27,8 +27,9 @@ import {
 } from './client-config-draft';
 import { clientConfigForm } from './client-config-form';
 import { clientConfigPreview } from './client-config-preview';
+import { refusalWarnings, renderRefusalWarnings } from './client-config-refusal';
 import { button, el, field, type UIContext } from './dom';
-import { providerName, type ProviderGroup } from './provider-groups';
+import { providerGroups, providerName, type ProviderGroup } from './provider-groups';
 
 const YAML_PLACEHOLDER = [
   'type: vllm',
@@ -92,7 +93,10 @@ export function clientConfigEditor(opts: ClientConfigEditorOptions): ClientConfi
   const root = el('div');
   root.className = 'client-config-editor';
   const instanceToken = Symbol();
+  const warningsEl = el('div');
+  warningsEl.role = 'status';
 
+  let shownWarnings = '';
   let activated = false;
   let loadingSchema = false;
   let formHandle: { element: HTMLElement; validate: () => boolean } | undefined;
@@ -147,28 +151,36 @@ export function clientConfigEditor(opts: ClientConfigEditorOptions): ClientConfi
     onSummaryChange?.(Object.keys(config).length ? config : undefined);
   };
 
+  const syncRefusalWarnings = (draft: ClientConfigDraft) => {
+    // Editing raw YAML invalidates the last preview. Until it is validated
+    // again, only show warnings for an unchanged or cleaned draft.
+    const config =
+      draft.preview?.config ??
+      (draft.mode === 'visual' || draft.notice ? draft.config : undefined) ??
+      (draft.yaml === draft.originalYAML ? draft.originalConfig : undefined);
+    const warnings = config ? refusalWarnings(config, currentGroup, currentState) : [];
+    const text = warnings.join('\n');
+    if (shownWarnings === text) return;
+    shownWarnings = text;
+    renderRefusalWarnings(warningsEl, warnings);
+  };
+
   const syncStatus = (draft: ClientConfigDraft) => {
     if (statusEl) {
       statusEl.textContent = draft.dirty ? 'Unsaved changes' : 'No unsaved changes';
       statusEl.dataset.dirty = draft.dirty ? 'true' : 'false';
     }
     syncSummary(draft);
+    syncRefusalWarnings(draft);
   };
 
   const syncFromLatest = (latest?: ProxyState, saved?: UpdateResponse) => {
     if (latest) {
       reconcileClientConfigStore(context, latest);
       currentState = latest;
-      const provider = latest.providers.find((entry) => entry.id === providerID);
-      if (provider) {
-        currentGroup = {
-          ...currentGroup,
-          label: provider.label,
-          status: provider.status,
-          reason: provider.reason,
-          config: provider.config ? cloneConfig(provider.config) : undefined,
-          config_yaml: provider.config_yaml,
-        };
+      const group = providerGroups(latest).find((entry) => entry.id === providerID);
+      if (group) {
+        currentGroup = { ...group, config: group.config ? cloneConfig(group.config) : undefined };
       }
       return;
     }
@@ -351,6 +363,7 @@ export function clientConfigEditor(opts: ClientConfigEditorOptions): ClientConfi
       }
       const result = await api.validateProviderConfig({ yaml: yamlText });
       if (!checkCurrent()) return;
+      draft.preview = result;
       if (hasUnsafeInteger(result.config)) {
         draft.requiresYAML = UNSAFE_INTEGER_YAML_REASON;
         render();
@@ -359,7 +372,6 @@ export function clientConfigEditor(opts: ClientConfigEditorOptions): ClientConfi
       }
       draft.requiresYAML = undefined;
       draft.config = cloneConfig(result.config);
-      draft.preview = result;
       draft.mode = 'visual';
       draft.error = undefined;
       draft.notice = undefined;
@@ -489,6 +501,8 @@ export function clientConfigEditor(opts: ClientConfigEditorOptions): ClientConfi
         try {
           const validated = await api.validateProviderConfig({ yaml: yamlSnapshot });
           if (!checkCurrent()) return;
+          draft.preview = validated;
+          syncRefusalWarnings(draft);
           isClearing = !validated.config_yaml.trim();
           if (isClearing && hasSavedConfig && !window.confirm(clearPrompt)) return;
         } catch (error) {
@@ -556,17 +570,18 @@ export function clientConfigEditor(opts: ClientConfigEditorOptions): ClientConfi
     statusEl = undefined;
 
     syncSummary(draft);
+    syncRefusalWarnings(draft);
     if (draft.view === 'preview' && draft.preview) {
-      root.replaceChildren(
-        clientConfigPreview({
-          result: draft.preview,
-          onBack: () => {
-            draft.view = 'editor';
-            render();
-            root.querySelector<HTMLButtonElement>('[data-action="preview"]')?.focus();
-          },
-        }),
-      );
+      const preview = clientConfigPreview({
+        result: draft.preview,
+        onBack: () => {
+          draft.view = 'editor';
+          render();
+          root.querySelector<HTMLButtonElement>('[data-action="preview"]')?.focus();
+        },
+      });
+      preview.append(warningsEl);
+      root.replaceChildren(preview);
       return;
     }
 
@@ -684,7 +699,7 @@ export function clientConfigEditor(opts: ClientConfigEditorOptions): ClientConfi
     statusEl.dataset.dirty = draft.dirty ? 'true' : 'false';
     footer.append(statusEl);
 
-    nodes.push(footer);
+    nodes.push(warningsEl, footer);
     root.replaceChildren(...nodes);
   };
 

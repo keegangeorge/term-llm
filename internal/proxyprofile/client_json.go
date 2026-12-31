@@ -93,6 +93,14 @@ func validateJSONStructBody(dec *json.Decoder, target reflect.Type, path string,
 		if !ok {
 			return fmt.Errorf("unknown field %q", fullPath)
 		}
+		if target == reflect.TypeFor[ClientOnRefusal]() {
+			// Missing target keys are allowed, but a present blank or null key
+			// must not decode as missing and fall through to the default.
+			if err := validateJSONRefusalTarget(dec, fullPath); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := validateJSONValue(dec, fieldType, fullPath, depth+1); err != nil {
 			return err
 		}
@@ -103,6 +111,18 @@ func validateJSONStructBody(dec *json.Decoder, target reflect.Type, path string,
 	}
 	if tok != json.Delim('}') {
 		return fmt.Errorf("invalid provider config JSON: expected closing brace")
+	}
+	return nil
+}
+
+func validateJSONRefusalTarget(dec *json.Decoder, path string) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("invalid provider config JSON: %w", err)
+	}
+	value, ok := tok.(string)
+	if !ok || strings.TrimSpace(value) == "" {
+		return fieldErr(path, "%s must be a non-empty string", path)
 	}
 	return nil
 }
@@ -122,7 +142,7 @@ func validateJSONValue(dec *json.Decoder, target reflect.Type, path string, dept
 	if elem == reflect.TypeFor[ClientModelEntry]() {
 		return validateJSONModelEntry(dec, tok, path, depth)
 	}
-	if tok == nil {
+	if tok == nil && elem != reflect.TypeFor[ClientOnRefusal]() {
 		return nil
 	}
 	switch elem.Kind() {

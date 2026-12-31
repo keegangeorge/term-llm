@@ -157,7 +157,7 @@ func validateProvider(id string, p Provider, routes []Route) error {
 			return fmt.Errorf("named inference providers must own exactly one inference-capable route")
 		}
 		if p.Client != nil {
-			return p.Client.Validate()
+			return validateInferenceClient(id, *p.Client)
 		}
 	default:
 		return fmt.Errorf("unknown family")

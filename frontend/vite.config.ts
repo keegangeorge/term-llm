@@ -40,7 +40,7 @@ export default defineConfig({
     manifest: 'asset-manifest.json',
     sourcemap: false,
     assetsInlineLimit: 0,
-    minify: 'esbuild',
+    minify: 'oxc',
     rollupOptions: {
       input: resolve(import.meta.dirname, 'src/main.tsx'),
       output: {

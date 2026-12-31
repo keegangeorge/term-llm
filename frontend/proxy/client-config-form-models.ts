@@ -42,6 +42,8 @@ function modelOverridePlaceholder(
   config: ProxyProviderClientConfig,
   spec: ProxyClientConfigField,
 ): { placeholder: string; emptyOptionLabel: string } {
+  // A model replaces the complete refusal block, not individual fields.
+  if (spec.path.startsWith('on_refusal.')) return { placeholder: 'Not set', emptyOptionLabel: '' };
   const providerVal = getPath(asRecord(config), spec.path);
   if (spec.kind === 'bool' && spec.tristate) {
     if (providerVal === true) return { placeholder: 'Inherit', emptyOptionLabel: 'Inherit (On)' };

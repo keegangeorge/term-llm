@@ -526,6 +526,67 @@ describe('clientConfigForm', () => {
     expect(document.activeElement).toBe(search);
   });
 
+  it('edits refusal handovers through the schema without changing sibling settings', () => {
+    const config = {
+      ...makeFixture(),
+      on_refusal: { default: 'backup', cyber: 'off' },
+      models: [
+        {
+          id: 'CDCK/MoM',
+          on_refusal: { default: 'off', policy: 'backup:strict', cyber: 'backup' },
+        },
+      ],
+    };
+    const original = structuredClone(config);
+    const schema = makeSchema();
+    for (const scope of ['provider', 'model'] as const) {
+      for (const outcome of ['default', 'policy', 'cyber']) {
+        schema.fields.push({
+          path: `on_refusal.${outcome}`,
+          scope,
+          kind: 'string',
+          category: 'Refusal handover',
+        });
+      }
+    }
+    const { state, group } = makeStateAndGroup();
+    const { context } = makeContext();
+    const handle = clientConfigForm({ config, schema, state, group, context, changed: vi.fn() });
+    document.body.append(handle.element);
+    expect(config).toEqual(original);
+
+    const provider = within(handle.element.querySelector<HTMLElement>('.cc-advanced')!);
+    const defaultRule = provider.getByLabelText('on_refusal.default');
+    expect(defaultRule).toHaveValue('backup');
+    expect(defaultRule).not.toHaveAccessibleDescription();
+    expect(provider.getByLabelText('on_refusal.cyber')).toHaveValue('off');
+    fireEvent.input(provider.getByLabelText('Find a setting'), {
+      target: { value: 'refusal handover' },
+    });
+    fireEvent.click(provider.getByRole('button', { name: '+ on_refusal.policy' }));
+    fireEvent.input(provider.getByLabelText('on_refusal.policy'), {
+      target: { value: 'backup:policy' },
+    });
+
+    const model = within(handle.element.querySelector<HTMLElement>('.cc-model')!);
+    expect(model.getByLabelText('On refusal › default')).toHaveValue('off');
+    expect(model.getByLabelText('On refusal › policy')).toHaveValue('backup:strict');
+    expect(model.getByLabelText('On refusal › cyber')).toHaveValue('backup');
+    const cyberRule = model.getByLabelText('On refusal › cyber');
+    fireEvent.input(cyberRule, { target: { value: '' } });
+    expect(cyberRule).toHaveAttribute('placeholder', 'Not set');
+    fireEvent.input(cyberRule, { target: { value: 'off' } });
+
+    expect(handle.validate()).toBe(true);
+    expect(config).toEqual({
+      ...original,
+      on_refusal: { ...original.on_refusal, policy: 'backup:policy' },
+      models: [
+        { ...original.models[0], on_refusal: { ...original.models[0].on_refusal, cyber: 'off' } },
+      ],
+    });
+  });
+
   it('keeps unfinished header rows and invalid numbers across remounts without committing them', () => {
     const config = makeFixture();
     const original = structuredClone(config);

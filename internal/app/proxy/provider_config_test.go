@@ -222,7 +222,11 @@ func TestEndToEndClientDiscoversProviderFromLiveProxyService(t *testing.T) {
 		"routes":   routes,
 		"provider_config_yaml": map[string]string{
 			"cdck_deepseek": testDeepSeekProviderYAML + `    stall_guard: {threshold: 0.35, shadow: false}
+    on_refusal:
+      policy: not_approved:private
+      default: cdck_qwen:qwen
 stall_guard: {enabled: true, shadow: true, max_nudges: 2}
+on_refusal: cdck_qwen:other
 `,
 		},
 	}, cookie, csrf), http.StatusOK)
@@ -265,12 +269,21 @@ stall_guard: {enabled: true, shadow: true, max_nudges: 2}
 		if !policy.Enabled || policy.Shadow || policy.Threshold != 0.35 || policy.MaxNudges != 2 {
 			t.Fatalf("discovered policy for %s = %+v", model, policy)
 		}
+		if provider, target, ok := cfg.RefusalHandoverTarget("cdck_deepseek", model, ""); !ok || provider != "cdck_qwen" || target != "qwen" {
+			t.Fatalf("discovered handover for %s = %s:%s, %v", model, provider, target, ok)
+		}
+		if _, _, ok := cfg.RefusalHandoverTarget("cdck_deepseek", model, "policy"); ok {
+			t.Fatal("unapproved target fell through to an approved default")
+		}
 	}
 	// A local opt-out must win even on a cache hit for the same token.
-	must.NoErr(t, os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(clientYAML+"providers:\n  cdck_deepseek:\n    stall_guard: {enabled: false}\n"), 0600))
+	must.NoErr(t, os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(clientYAML+"providers:\n  cdck_deepseek:\n    stall_guard: {enabled: false}\n    on_refusal: off\n"), 0600))
 	local, err := config.Load()
 	must.NoErr(t, err)
 	if config.StallGuardForProviderModelWithBase(local, "cdck_deepseek", "deepseek-v4-flash-high", "").Enabled {
 		t.Fatal("local opt-out did not override cached discovery")
+	}
+	if _, _, ok := local.RefusalHandoverTarget("cdck_deepseek", "deepseek-v4-flash-high", ""); ok {
+		t.Fatal("local opt-out did not override cached model handover")
 	}
 }

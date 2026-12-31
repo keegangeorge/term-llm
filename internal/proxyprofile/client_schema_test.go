@@ -211,6 +211,25 @@ func TestClientConfigSchemaKindsPrimaryAndMetadata(t *testing.T) {
 	}
 }
 
+func TestClientConfigSchemaRefusalHandover(t *testing.T) {
+	fields := ClientConfigSchema().Fields
+	for _, scope := range []string{ClientConfigScopeProvider, ClientConfigScopeModel} {
+		for _, reason := range []string{"cyber", "policy", "default"} {
+			path := "on_refusal." + reason
+			i := slices.IndexFunc(fields, func(f ClientConfigFieldSchema) bool {
+				return f.Scope == scope && f.Path == path
+			})
+			if i == -1 {
+				t.Errorf("missing schema field %s.%s", scope, path)
+				continue
+			}
+			if f := fields[i]; f.Kind != "string" || f.Primary || f.Category != "Refusal handover" {
+				t.Errorf("%s.%s must be a non-primary Refusal handover string field: %+v", scope, path, f)
+			}
+		}
+	}
+}
+
 func TestClientConfigSchemaBoundsMatchValidate(t *testing.T) {
 	schema := ClientConfigSchema()
 	for _, field := range schema.Fields {

@@ -118,6 +118,7 @@ type ProviderConfig struct {
 	Proxy                     *ProviderProxyConfig   `mapstructure:"proxy" yaml:"proxy,omitempty"`
 	ProxyBinding, ProxyBills  string                 `mapstructure:"-" yaml:"-"` // Runtime route or fail-closed transport gate, and its profile's billing class.
 	proxyRouteMissing         bool                   `mapstructure:"-" yaml:"-"` // Bound to the fail-closed endpoint instead of an advertised route.
+	proxyRefusal              *proxyRefusalSnapshot  `mapstructure:"-" yaml:"-"` // Runtime refusal policy from proxy discovery.
 	APIKey                    string                 `mapstructure:"api_key"`
 	Model                     string                 `mapstructure:"model"`
 	FastModel                 string                 `mapstructure:"fast_model"`                  // Lightweight model for control-plane tasks
@@ -143,8 +144,7 @@ type ProviderConfig struct {
 	StallGuard                *StallGuardOverride    `mapstructure:"stall_guard"`                 // Opt-in stall recovery; see stall_guard.go
 	OnRefusal                 *RefusalHandoverConfig `mapstructure:"on_refusal"`                  // Handover targets on safety refusals; see on_refusal.go
 	PromptCacheKeepalive      *PromptCacheKeepalive  `mapstructure:"prompt_cache_keepalive"`      // Overrides fields of the global setting
-
-	UseNativeSearch *bool `mapstructure:"use_native_search"` // Search behavior: nil means auto (use native if available)
+	UseNativeSearch           *bool                  `mapstructure:"use_native_search"`           // Search behavior: nil means auto (use native if available)
 
 	// Model token limits (fallbacks for custom/self-hosted models; ChatGPT
 	// context overrides take precedence and are clamped to backend maxima).

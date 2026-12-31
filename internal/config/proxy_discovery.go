@@ -130,8 +130,16 @@ func fetchProxyProvidersHTTP(root, token string) (*proxyDiscoveryCatalog, error)
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/json")
 		if version == "v2" {
-			req.Header.Set(proxyprofile.ClassificationDiscoveryHeader,
-				proxyprofile.ClassificationDiscoveryCapability+", "+proxyprofile.ClassificationDefaultCapability+", "+proxyprofile.ClassificationNamesCapability+", "+proxyprofile.EmbeddingNamesCapability+", "+proxyprofile.EmbeddingDefaultCapability+", "+proxyprofile.StallGuardDiscoveryCapability+", "+proxyprofile.MCPDiscoveryCapability)
+			req.Header.Set(proxyprofile.ClassificationDiscoveryHeader, strings.Join([]string{
+				proxyprofile.ClassificationDiscoveryCapability,
+				proxyprofile.ClassificationDefaultCapability,
+				proxyprofile.ClassificationNamesCapability,
+				proxyprofile.EmbeddingNamesCapability,
+				proxyprofile.EmbeddingDefaultCapability,
+				proxyprofile.StallGuardDiscoveryCapability,
+				proxyprofile.MCPDiscoveryCapability,
+				proxyprofile.OnRefusalDiscoveryCapability,
+			}, ", "))
 		}
 		return client.Do(req)
 	}
@@ -326,6 +334,7 @@ func mergeDiscoveredProviderConfig(name string, pc ProviderConfig, discovered pr
 	mergeDiscoveredProtocolFields(&pc, discovered, localSet)
 	mergeDiscoveredOllamaOptions(&pc, discovered, localSet)
 	mergeDiscoveredStallGuard(&pc, discovered, hasLocalModels)
+	pc.proxyRefusal = newProxyRefusalSnapshot(discovered, hasLocalModels)
 	return pc, nil
 }
 
@@ -451,6 +460,7 @@ func convertDiscoveredModels(entries []proxyprofile.ClientModelEntry) ([]string,
 		}
 		metaEntry := entry
 		metaEntry.StallGuard = nil
+		metaEntry.OnRefusal = nil
 		if metaEntry.IsSimple() {
 			continue
 		}
